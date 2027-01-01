@@ -23,9 +23,11 @@ Output of the generated config:
                 version lowercased (e.g. configs/kfcn29ww.cfg), and add or
                 refresh the configs/catalog.json entry for it (device name,
                 bios_prefix = firmware tag with trailing digits/WW stripped,
-                e.g. SECN26WW -> SECN, bios_version = the exact tag such as
-                SECN26WW) so that scripts/install.sh and
-                scripts/install.ps1 pick it up automatically.
+                e.g. SECN26WW -> SECN, verified_bios = the list of exact BIOS
+                tags verified against the config, e.g. ["SECN26WW"]) so that
+                scripts/install.sh and scripts/install.ps1 pick it up
+                automatically. Legacy entries that still carry a single
+                bios_version field are read and accepted everywhere.
                 An existing config file with different content is NEVER
                 overwritten: the generated config is written next to it as
                 configs/<name>_new.cfg and a warning is printed instead.
@@ -437,10 +439,11 @@ def update_catalog(config_name: str, device: str, prefix: str,
                    bios_version: str | None) -> str:
     """Add or refresh the configs/catalog.json entry for config_name.
 
-    A new entry records config/device/bios_prefix/bios_version. An existing
-    entry keeps its fields (vendor, mtm, family, bios_version, ...) and only
-    fills in values that are missing. Returns the catalog path relative to the
-    repository root.
+    A new entry records config/device/bios_prefix and verified_bios: the list
+    of exact BIOS versions verified against that config (starting with the
+    version just analysed). An existing entry keeps its fields (vendor, mtm,
+    family, bios_version, verified_bios, ...) and only fills in values that
+    are missing. Returns the catalog path relative to the repository root.
     """
     catalog = {"devices": []}
     if CATALOG_PATH.is_file():
@@ -458,7 +461,7 @@ def update_catalog(config_name: str, device: str, prefix: str,
     if prefix:
         entry["bios_prefix"] = prefix
     if bios_version:
-        entry["bios_version"] = bios_version
+        entry["verified_bios"] = [bios_version]
     devices = catalog["devices"]
     for index, existing in enumerate(devices):
         if isinstance(existing, dict) and existing.get("config") == config_name:
@@ -467,7 +470,10 @@ def update_catalog(config_name: str, device: str, prefix: str,
             refreshed["device"] = device
             if prefix:
                 refreshed["bios_prefix"] = prefix
+            if bios_version and not refreshed.get("verified_bios"):
+                refreshed["verified_bios"] = [bios_version]
             if bios_version and not refreshed.get("bios_version"):
+                # Legacy field, still honoured by the installers.
                 refreshed["bios_version"] = bios_version
             devices[index] = refreshed
             break
@@ -677,7 +683,7 @@ def main() -> None:
                     print(f"catalog: {catalog_rel} entry for {out.name} "
                           f"added/refreshed (device: {friendly}, "
                           f"bios_prefix: {bios_prefix(version) or '(none)'}, "
-                          f"bios_version: {version or '(none)'})")
+                          f"verified_bios: [{version or '(none)'}])")
                     print("Next: re-run scripts/install.sh (Linux) or "
                           "install.ps1 (Windows) — it will detect your machine "
                           "and use this config.")

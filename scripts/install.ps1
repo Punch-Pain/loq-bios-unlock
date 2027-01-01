@@ -16,6 +16,8 @@
 .EXAMPLE
     .\scripts\install.ps1 -Check
 .EXAMPLE
+    .\scripts\install.ps1 -AllowUnverifiedBios
+.EXAMPLE
     .\scripts\install.ps1 -EspDrive T -UsbDrive E
 #>
 [CmdletBinding()]
@@ -23,7 +25,8 @@ param(
     [switch]$Check,
     [string]$EspDrive = 'S',
     [string]$UsbDrive = '',
-    [switch]$SkipUsb
+    [switch]$SkipUsb,
+    [switch]$AllowUnverifiedBios
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -80,9 +83,13 @@ function Get-MachineInfo {
 # Catalog match rule (coordinated with scripts/install.sh):
 #   - entry with mtm or family: BIOS version starts with bios_prefix AND
 #     (mtm matches OR family matches)
-#   - entry without mtm and without family: the BIOS version must equal the
-#     entry's bios_version exactly; if that field is absent the entry never
-#     matches.
+#   - entry without mtm and without family: the BIOS version must equal an
+#     exact entry version (a value in verified_bios, or the legacy
+#     bios_version field); if the entry has neither it never matches.
+# Verification (after an identity match): the BIOS version is VERIFIED when
+# it is in the entry's verified_bios list or equals its bios_version (case-
+# insensitive, trimmed); a bare prefix match for an untested version is
+# UNVERIFIED.
 # The catalog is validated strictly so a broken file is reported as such
 # instead of crashing under Set-StrictMode.
 
@@ -91,6 +98,31 @@ function Get-EntryText {
     $prop = $Entry.PSObject.Properties[$Name]
     if ($null -eq $prop -or $null -eq $prop.Value) { return '' }
     return "$($prop.Value)".Trim()
+}
+
+# Verified BIOS versions of an entry: verified_bios (a list, but also accept a
+# single string) plus the legacy bios_version field, trimmed, uppercased,
+# de-duplicated in order.
+function Get-EntryVersions {
+    param([object]$Entry)
+    $versions = New-Object System.Collections.ArrayList
+    $rawLists = @()
+    $vbProp = $Entry.PSObject.Properties['verified_bios']
+    if ($null -ne $vbProp -and $null -ne $vbProp.Value) {
+        $rawLists += ,@($vbProp.Value)
+    }
+    $bvProp = $Entry.PSObject.Properties['bios_version']
+    if ($null -ne $bvProp -and $null -ne $bvProp.Value) {
+        $rawLists += ,@($bvProp.Value)
+    }
+    foreach ($rawList in $rawLists) {
+        foreach ($item in @($rawList)) {
+            if ($null -eq $item) { continue }
+            $v = "$item".Trim().ToUpperInvariant()
+            if ($v -and ($versions -notcontains $v)) { [void]$versions.Add($v) }
+        }
+    }
+    return $versions.ToArray()
 }
 
 function Read-Catalog {
@@ -148,6 +180,25 @@ function Read-Catalog {
                 Fail "$invalid (devices[$i].$name must be a string)"
             }
         }
+        $vbProp = $entry.PSObject.Properties['verified_bios']
+        if ($null -ne $vbProp -and $null -ne $vbProp.Value) {
+            $vbValue = $vbProp.Value
+            if ($vbValue -is [string]) {
+                if (-not $vbValue.Trim()) {
+                    Fail "$invalid (devices[$i].verified_bios must be a list of BIOS version strings)"
+                }
+            }
+            elseif ($vbValue -is [System.Array]) {
+                foreach ($item in $vbValue) {
+                    if ($item -isnot [string]) {
+                        Fail "$invalid (devices[$i].verified_bios must be a list of strings)"
+                    }
+                }
+            }
+            else {
+                Fail "$invalid (devices[$i].verified_bios must be a list of strings)"
+            }
+        }
         if (-not (Get-EntryText -Entry $entry -Name 'config')) {
             Fail "$invalid (devices[$i] has no 'config' string)"
         }
@@ -168,6 +219,7 @@ function Get-CatalogMatch {
     foreach ($entry in $entries) {
         $eMtm    = (Get-EntryText -Entry $entry -Name 'mtm').ToLowerInvariant()
         $eFamily = (Get-EntryText -Entry $entry -Name 'family').ToLowerInvariant()
+        $versions = @(Get-EntryVersions -Entry $entry)
         if ($eMtm -or $eFamily) {
             $prefix = (Get-EntryText -Entry $entry -Name 'bios_prefix').ToUpperInvariant()
             if (-not $prefix) { continue }
@@ -177,15 +229,20 @@ function Get-CatalogMatch {
             if (-not $matched) { continue }
         }
         else {
-            $exact = (Get-EntryText -Entry $entry -Name 'bios_version').ToUpperInvariant()
-            if (-not $exact) { continue }
-            if ($bios -ne $exact) { continue }
+            if ($versions.Count -eq 0) { continue }
+            if ($versions -notcontains $bios) { continue }
         }
         $config = Get-EntryText -Entry $entry -Name 'config'
         if (-not $config) { continue }
         $device = Get-EntryText -Entry $entry -Name 'device'
         if (-not $device) { $device = $config }
-        return [pscustomobject]@{ Config = $config; Device = $device }
+        $verifiedList = if ($versions.Count -gt 0) { $versions -join ', ' } else { 'none' }
+        return [pscustomobject]@{
+            Config       = $config
+            Device       = $device
+            IsVerified   = ($versions -contains $bios)
+            VerifiedList = $verifiedList
+        }
     }
     return $null
 }
@@ -224,9 +281,40 @@ $cfgPath = Join-Path (Join-Path $repoRoot 'configs') $match.Config
 Write-Host "  Config : configs\$($match.Config)  ($($match.Device))"
 if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
     Fail "configs\catalog.json selects $($match.Config) for this machine, but configs\$($match.Config) is missing. Regenerate it with: py -3 scripts\gen_config.py --bios <BIOS .exe>"
+
+}
+$unverifiedGuidance = "BIOS $($machine.Bios) was not verified for this device (verified: $($match.VerifiedList)). The config may not apply — patterns may have changed." +
+    [Environment]::NewLine +
+    'generate a config for this BIOS with gen_config.py --bios <the new BIOS .exe>, or re-run with -AllowUnverifiedBios to force'
+if ($match.IsVerified) {
+    Write-Host "  BIOS   : $($machine.Bios) is VERIFIED for configs\$($match.Config) (verified: $($match.VerifiedList))"
+}
+else {
+    Write-Host "  BIOS   : $($machine.Bios) is UNVERIFIED for configs\$($match.Config)"
+    Write-Host $unverifiedGuidance
+    if ($Check) {
+        Write-Host "UNVERIFIED: this machine matches configs\$($match.Config), but BIOS $($machine.Bios) has not been verified against it."
+        exit 1
+    }
+    if ($AllowUnverifiedBios) {
+        Write-Host '  -AllowUnverifiedBios given: continuing despite the unverified BIOS.'
+    }
+    else {
+        $inputRedirected = $false
+        try { $inputRedirected = [Console]::IsInputRedirected } catch { $inputRedirected = $true }
+        if ($inputRedirected) {
+            Fail ($unverifiedGuidance + [Environment]::NewLine + "ERROR: aborted - BIOS $($machine.Bios) is not verified for this device.")
+        }
+        $answer = Read-Answer 'Continue anyway? [y/N]'
+        if ($null -eq $answer) { $answer = '' }
+        if ($answer.Trim().ToLowerInvariant() -notin @('y', 'yes')) {
+            Fail ($unverifiedGuidance + [Environment]::NewLine + "ERROR: aborted - BIOS $($machine.Bios) is not verified for this device.")
+        }
+        Write-Host 'Continuing despite the unverified BIOS.'
+    }
 }
 if ($Check) {
-    Write-Host "SUPPORTED: this machine matches configs\$($match.Config)."
+    Write-Host "SUPPORTED: this machine matches configs\$($match.Config) and BIOS $($machine.Bios) is verified."
     exit 0
 }
 

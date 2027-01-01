@@ -1,6 +1,7 @@
 # Lenovo LOQ BIOS unlock
 
 Shows the hidden **Advanced** and **Power/Thermal** tabs in the F2 BIOS setup.
+The setup autorun is boot-tested under QEMU/OVMF in CI.
 
 ## Supported devices
 
@@ -11,11 +12,18 @@ Shows the hidden **Advanced** and **Power/Thermal** tabs in the F2 BIOS setup.
 One BIOS image covers every 83SC SKU (i5 or i7, any GPU); support is keyed
 by firmware, not by SKU. Other models: see **Add support for another model**.
 
+Verified on the SECN firmware family only. Other Insyde H2O-based LOQs may
+work through generated configs, but are unverified.
+
 > [!CAUTION]
 > This modifies what runs at every boot. A config that does not match your
 > firmware can leave the machine unbootable, with no guaranteed recovery.
 > Check your model and BIOS version against the table above before
 > running anything. RUN AT YOUR OWN RISK!
+
+Nothing is flashed — the patch is a UEFI driver you can remove again (see How to Remove).
+
+**If something goes wrong:** boot the setup stick, hold `ESC` at the `skip startup.nsh` prompt, and run `bcfg driver rm 0` until `bcfg driver dump` is clean. Or re-run the installer and choose remove. Both paths are under [How to Remove](#how-to-remove).
 
 ## How to Install
 
@@ -24,6 +32,8 @@ The installer detects the machine, stages SREP on the EFI partition, and prepare
 ### Linux
 
 Needs root, `python3`, and a USB stick of 64 MiB or more (1 GB is fine).
+Secure Boot must be disabled in the BIOS — the patcher is an unsigned driver
+and will not load otherwise.
 
 > [!WARNING]
 > `install.sh` **formats the USB stick** as the setup stick, after a warning and a `yes` answer. Copy anything you want to keep off the stick first.
@@ -38,6 +48,8 @@ Needs root, `python3`, and a USB stick of 64 MiB or more (1 GB is fine).
 ### Windows
 
 Needs an administrator PowerShell and a USB stick already formatted FAT32.
+Secure Boot must be disabled in the BIOS — the patcher is an unsigned driver
+and will not load otherwise.
 
 > [!NOTE]
 > `install.ps1` copies the two setup files to the stick. It leaves the FAT32 formatting alone, but `EFI\Boot\BOOTX64.efi` and `startup.nsh` already on the stick are overwritten.

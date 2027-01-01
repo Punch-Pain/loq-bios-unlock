@@ -1,0 +1,63 @@
+name: Bug report
+description: Something went wrong with the installer, the setup autorun or a generated config.
+title: "Bug report"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The unlock needs Secure Boot disabled in the BIOS — the patcher is an
+        unsigned driver and will not load with Secure Boot on.
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options:
+        - Linux
+        - Windows
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and what you expected instead.
+      placeholder: |
+        Ran the installer, booted the stick, ...
+        Expected ..., got ...
+    validations:
+      required: true
+  - type: textarea
+    id: detection
+    attributes:
+      label: Machine detection output
+      description: The check command prints vendor, model, BIOS version and the matched config, and writes nothing.
+      placeholder: |
+        sudo scripts/install.sh --check
+        .\scripts\install.ps1 -Check
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Run the collect_logs script for your OS and paste SREP.log and SREP_setup.log here.
+      placeholder: |
+        sudo scripts/collect_logs.sh --esp        # Linux, EFI partition
+        sudo scripts/collect_logs.sh /dev/sdX1    # Linux, the USB stick
+        .\scripts\collect_logs.ps1 -Esp           # Windows, EFI partition
+        .\scripts\collect_logs.ps1 -UsbDrive E    # Windows, the USB stick
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: secureboot
+    attributes:
+      label: Secure Boot state
+      description: The unlock requires Secure Boot disabled. With it enabled the SREP driver is not loaded.
+      options:
+        - disabled
+        - enabled
+        - not sure
+    validations:
+      required: true

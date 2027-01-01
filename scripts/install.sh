@@ -12,7 +12,9 @@ SRC_SREP_EFI="$PAYLOAD_DIR/EFI/Boot/BOOTX64.efi"
 SHELL_EFI="$PAYLOAD_DIR/EFI/Boot/BOOTX64_SHELL.efi"
 STARTUP_NSH="$PAYLOAD_DIR/startup.nsh"
 CATALOG="$REPO_ROOT/configs/catalog.json"
-DMI_DIR="/sys/class/dmi/id"
+# DMI_DIR can be overridden (DMI_DIR=/path/to/fixture scripts/install.sh ...)
+# so tests and CI can run against a fixture directory instead of the real one.
+DMI_DIR="${DMI_DIR:-/sys/class/dmi/id}"
 
 die() {
     echo "ERROR: $*" >&2
@@ -21,13 +23,20 @@ die() {
 
 usage() {
     cat <<'EOF'
-Usage: sudo scripts/install.sh [--check] [--esp PATH] [--skip-usb] [USB_DEVICE]
+Usage: sudo scripts/install.sh [--check] [--esp PATH] [--skip-usb]
+                               [--allow-unverified-bios] [USB_DEVICE]
 
-  --check     print the detected machine and the config that
-              configs/catalog.json selects for it (0 = supported, 1 = no
-              config yet). Diagnostics only: writes nothing, no root needed.
+  --check     print the detected machine, the config that
+              configs/catalog.json selects for it and whether this BIOS
+              version is verified for that config (0 = config matched and
+              BIOS verified, 1 = no config, or BIOS version not verified).
+              Diagnostics only: writes nothing, no root needed.
   --esp PATH  ESP mount point or block device (default: auto-detect)
   --skip-usb  do not build the setup USB stick
+  --allow-unverified-bios
+              keep going when this BIOS version is not in the catalog's
+              verified list for the matched config (the warning is still
+              printed)
   USB_DEVICE  whole-disk block device for the stick, e.g. /dev/sdb
               (default: numbered menu of removable USB disks)
 
@@ -40,6 +49,7 @@ EOF
 CHECK=0
 ESP_ARG=""
 SKIP_USB=0
+ALLOW_UNVERIFIED_BIOS=0
 USB_DEV_ARG=""
 
 while [[ $# -gt 0 ]]; do
@@ -60,6 +70,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --skip-usb)
             SKIP_USB=1
+            shift
+            ;;
+        --allow-unverified-bios)
+            ALLOW_UNVERIFIED_BIOS=1
             shift
             ;;
         -h|--help)
@@ -143,14 +157,23 @@ exposes SMBIOS data.
 EOF
 }
 
-# Print "<config file name>\n<device name>" for the catalog entry matching
-# this machine, or exit 1 when the catalog has no match, or exit 2 when
-# configs/catalog.json is missing or invalid.
+# Print four lines for the catalog entry matching this machine:
+#   1. config file name
+#   2. device name
+#   3. VERIFIED or UNVERIFIED (BIOS version verified for that entry?)
+#   4. comma-separated verified BIOS versions, or "none"
+# Exit 1 when the catalog has no match, exit 2 when configs/catalog.json is
+# missing or invalid.
 # Match rules:
 #   - an entry with mtm or family matches when bios_version starts with
 #     bios_prefix AND (product_name == mtm OR product_family == family)
-#   - an entry without mtm/family matches only on an exact bios_version
-#   - an entry with neither mtm/family nor bios_version never matches
+#   - an entry without mtm/family matches only on an exact BIOS version: the
+#     entry's verified_bios list or its legacy bios_version field
+#   - an entry with neither mtm/family nor any exact version never matches
+# Verification: after an identity match the BIOS version is VERIFIED when it
+# is in the entry's verified_bios list or equals its bios_version (case-
+# insensitive, trimmed); a bare prefix match for an untested version is
+# UNVERIFIED.
 match_config() {
     python3 - "$CATALOG" "$MTM" "$FAMILY" "$BIOS_VERSION" <<'PY'
 import json
@@ -182,12 +205,29 @@ for index, entry in enumerate(devices):
     if not isinstance(entry, dict):
         bad_catalog("devices[%d] must be an object" % index)
     for key, value in entry.items():
+        if key == "verified_bios":
+            if not isinstance(value, list) or not all(
+                    isinstance(item, str) for item in value):
+                bad_catalog(
+                    "devices[%d].verified_bios must be a list of strings"
+                    % index)
+            continue
         if not isinstance(value, str):
             bad_catalog("devices[%d].%s must be a string" % (index, key))
 
 
 def norm(value):
     return (value or "").strip()
+
+
+def entry_versions(entry):
+    """Verified BIOS versions of an entry: verified_bios + legacy bios_version."""
+    versions = []
+    for raw in list(entry.get("verified_bios") or []) + [entry.get("bios_version")]:
+        version = norm(raw).upper()
+        if version and version not in versions:
+            versions.append(version)
+    return versions
 
 
 mtm_l = mtm.strip().lower()
@@ -199,6 +239,7 @@ if not bios_u:
 for entry in devices:
     e_mtm = norm(entry.get("mtm")).lower()
     e_family = norm(entry.get("family")).lower()
+    versions = entry_versions(entry)
     if e_mtm or e_family:
         prefix = norm(entry.get("bios_prefix")).upper()
         if not prefix or not bios_u.startswith(prefix):
@@ -206,17 +247,19 @@ for entry in devices:
         matched = bool(e_mtm and mtm_l == e_mtm) or bool(
             e_family and family_l == e_family)
     else:
-        e_bios = norm(entry.get("bios_version")).upper()
-        if not e_bios:
+        if not versions:
             continue
-        matched = bios_u == e_bios
+        matched = bios_u in versions
     if not matched:
         continue
     config = norm(entry.get("config"))
     if not config:
         continue
+    status = "VERIFIED" if bios_u in versions else "UNVERIFIED"
     print(config)
     print(norm(entry.get("device")) or config)
+    print(status)
+    print(", ".join(versions) if versions else "none")
     sys.exit(0)
 sys.exit(1)
 PY
@@ -233,9 +276,13 @@ if [[ $MATCH_RC -eq 2 ]]; then
 fi
 CFG_NAME=""
 DEVICE_LABEL=""
+VERIFY_STATUS=""
+VERIFIED_LIST=""
 if [[ $MATCH_RC -eq 0 && -n "$MATCH" ]]; then
     CFG_NAME="$(sed -n '1p' <<<"$MATCH")"
     DEVICE_LABEL="$(sed -n '2p' <<<"$MATCH")"
+    VERIFY_STATUS="$(sed -n '3p' <<<"$MATCH")"
+    VERIFIED_LIST="$(sed -n '4p' <<<"$MATCH")"
 fi
 
 if [[ -z "$CFG_NAME" ]]; then
@@ -257,8 +304,45 @@ fi
 show_machine_info
 echo "  Config : configs/$CFG_NAME  ($DEVICE_LABEL)"
 
+unverified_guidance() {
+    cat <<EOF
+BIOS $BIOS_VERSION was not verified for this device (verified: $VERIFIED_LIST). The config may not apply — patterns may have changed.
+generate a config for this BIOS with gen_config.py --bios <the new BIOS .exe>, or re-run with --allow-unverified-bios to force
+EOF
+}
+
+if [[ "$VERIFY_STATUS" == "VERIFIED" ]]; then
+    echo "  BIOS   : $BIOS_VERSION is VERIFIED for configs/$CFG_NAME (verified: $VERIFIED_LIST)"
+else
+    echo "  BIOS   : $BIOS_VERSION is UNVERIFIED for configs/$CFG_NAME"
+    unverified_guidance
+    if [[ $CHECK -eq 1 ]]; then
+        echo "UNVERIFIED: this machine matches configs/$CFG_NAME, but BIOS $BIOS_VERSION has not been verified against it."
+        exit 1
+    fi
+    if [[ $ALLOW_UNVERIFIED_BIOS -eq 1 ]]; then
+        echo "  --allow-unverified-bios given: continuing despite the unverified BIOS."
+    else
+        answer=""
+        if [[ -t 0 ]]; then
+            printf 'Continue anyway? [y/N] '
+        fi
+        if ! IFS= read -r answer; then
+            answer=""
+        fi
+        case "${answer,,}" in
+            y|yes)
+                echo "Continuing despite the unverified BIOS."
+                ;;
+            *)
+                die "aborted - BIOS $BIOS_VERSION is not verified for this device (see the guidance above)"
+                ;;
+        esac
+    fi
+fi
+
 if [[ $CHECK -eq 1 ]]; then
-    echo "SUPPORTED: this machine matches configs/$CFG_NAME."
+    echo "SUPPORTED: this machine matches configs/$CFG_NAME and BIOS $BIOS_VERSION is verified."
     exit 0
 fi
 

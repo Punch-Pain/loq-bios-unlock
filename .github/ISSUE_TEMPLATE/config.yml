@@ -1,0 +1,3 @@
+# Free-form issues stay open for questions and anything that is not a bug or
+# a device request: plain textarea, no template, no required fields.
+blank_issues_enabled: true

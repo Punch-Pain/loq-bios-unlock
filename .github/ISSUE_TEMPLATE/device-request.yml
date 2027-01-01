@@ -1,0 +1,35 @@
+name: Support for another device
+description: Ask for a LOQ model that has no config yet. See "Add support for another model" in the README first.
+title: "Support for another device"
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Model and machine type
+      description: As printed on the sticker, e.g. Lenovo LOQ 15IRX9 (type 83DV).
+    validations:
+      required: true
+  - type: input
+    id: bios
+    attributes:
+      label: BIOS version
+      description: The firmware actually installed, e.g. KFCN29WW.
+    validations:
+      required: true
+  - type: textarea
+    id: gen
+    attributes:
+      label: gen_config output
+      description: Everything python3 scripts/gen_config.py --bios <file> printed, including the RESULT line.
+      placeholder: |
+        python3 scripts/gen_config.py --bios <downloaded.exe>
+        ...
+        RESULT: ...
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: "Anything else: SKU, whether the config matched, what the installer says."

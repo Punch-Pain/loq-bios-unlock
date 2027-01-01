@@ -81,6 +81,9 @@ endif
 if %ADDED% == TRUE then
   echo  SUCCESS, the SREP driver is registered.
   echo  A log was saved on this computer: SREP_setup.log
+  echo  The patch takes effect on the next boot. If the Advanced tab
+  echo  does not appear after that reboot, run the collect_logs script
+  echo  and open an issue.
   echo  Next steps:
   echo    1. Remove this USB stick now.
   echo    2. The computer restarts normally when this screen closes.

@@ -6,7 +6,8 @@
       "vendor": "LENOVO",
       "mtm": "83SC",
       "family": "LOQ Essential 15IRX11",
-      "bios_prefix": "SECN"
+      "bios_prefix": "SECN",
+      "verified_bios": ["SECN22WW", "SECN26WW"]
     }
   ]
 }
