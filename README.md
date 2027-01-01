@@ -11,11 +11,11 @@ Shows the hidden **Advanced** and **Power/Thermal** tabs in the F2 BIOS setup.
 One BIOS image covers every 83SC SKU (i5 or i7, any GPU); support is keyed
 by firmware, not by SKU. Other models: see **Add support for another model**.
 
-> [!WARNING]
-> This changes what runs at every boot. It is verified only on the machine
-> and BIOS versions listed above; running it on other firmware has no
-> guaranteed recovery. GPL-3.0, no warranty — and the third-party payload
-> is not covered by that license (`THIRD_PARTY_NOTICES.md`).
+> [!CAUTION]
+> This modifies what runs at every boot. A config that does not match your
+> firmware can leave the machine unbootable, with no guaranteed recovery.
+> Check your model and BIOS version against the table above before
+> running anything.
 
 ## Setup
 
