@@ -134,8 +134,13 @@ explains the second symptom reported in issue #1.)
 
 ## Recovery / undo
 
-- Boot the setup stick and hold ESC at the "skip startup.nsh" prompt to get
-  an interactive UEFI Shell, then remove the driver entry:
+- Delete the ESP files: re-run the installer (`sudo scripts/install_esp.sh`
+  on Linux, `.\scripts\install_esp.ps1` on Windows). When it detects that SREP
+  is already installed it offers keep / reinstall / remove — choose **remove**
+  to delete `\EFI\SREP\` and `\SREP_Config.cfg`.
+- The registered driver entry is a UEFI boot variable, so the OS cannot delete
+  it. Boot the setup stick and hold ESC at the "skip startup.nsh" prompt to get
+  an interactive UEFI Shell, then remove it:
 
   ```
   bcfg driver rm 0
@@ -144,10 +149,6 @@ explains the second symptom reported in issue #1.)
 
   `bcfg driver dump` must no longer list `SREP-Patch`. Then `exit`, remove the
   stick and reboot.
-- Delete the ESP files `\EFI\SREP\` and `\SREP_Config.cfg` manually (e.g.
-  `sudo rm -rf /boot/efi/EFI/SREP /boot/efi/SREP_Config.cfg` on Linux; on
-  Windows mount the ESP with `mountvol S: /s` and delete them, then
-  `mountvol S: /d`).
 - F2 → Load Setup Defaults does not remove the driver entry; use `bcfg`.
 - Because the patch is memory-only, removing the driver and rebooting
   restores the stock setup.

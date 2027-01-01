@@ -39,7 +39,8 @@ done
 for t in qemu-system-x86_64 mkfs.vfat mmd mcopy mtype losetup; do
     command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 2; }
 done
-[[ $EUID -eq 0 ]] || SUDO=sudo
+[[ $EUID -eq 0 ]] || { echo "run as root (sudo) — image builds need losetup" >&2; exit 2; }
+SUDO=""
 
 WORK="$(mktemp -d /tmp/opencode/nsh-test.XXXXXX)"
 LOOP=""

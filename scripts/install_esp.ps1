@@ -66,6 +66,72 @@ try {
     $targetCfg1 = Join-Path $rootDir 'SREP_Config.cfg'
     $targetCfg2 = Join-Path $srepDir 'SREP_Config.cfg'
 
+    if (Test-Path -LiteralPath $targetEfi -PathType Leaf) {
+        Write-Host "SREP is already installed on ${letter}:\"
+        $choice = Read-Host 'Choose [k]eep, [r]einstall or [d]elete (remove) [default: keep]'
+        if ($null -eq $choice) { $choice = '' }
+        switch ($choice.Trim().ToLowerInvariant()) {
+            ''       { $choice = 'keep' }
+            'k'      { $choice = 'keep' }
+            'keep'   { $choice = 'keep' }
+            'r'      { $choice = 'reinstall' }
+            'reinstall' { $choice = 'reinstall' }
+            'd'      { $choice = 'remove' }
+            'delete' { $choice = 'remove' }
+            'remove' { $choice = 'remove' }
+            'rm'     { $choice = 'remove' }
+            default  { Fail "unknown choice: $choice (expected keep, reinstall or remove)" }
+        }
+
+        if ($choice -eq 'keep') {
+            $status = 0
+            Write-Host "Verifying existing installation on ${letter}:\ against the payload:"
+            $checks = @(
+                @{ Path = $targetEfi;  Label = 'EFI\SREP\BOOTX64.efi';       Src = $srcEfi },
+                @{ Path = $targetCfg1; Label = 'SREP_Config.cfg';            Src = $srcCfg },
+                @{ Path = $targetCfg2; Label = 'EFI\SREP\SREP_Config.cfg';   Src = $srcCfg }
+            )
+            foreach ($check in $checks) {
+                $ok = (Test-Path -LiteralPath $check.Path -PathType Leaf) -and
+                      ((Get-FileHash -LiteralPath $check.Path -Algorithm SHA256).Hash -eq
+                       (Get-FileHash -LiteralPath $check.Src  -Algorithm SHA256).Hash)
+                if ($ok) {
+                    Write-Host "  $($check.Label) matches payload"
+                } else {
+                    Write-Host "  $($check.Label) DIFFERS from payload"
+                    $status = 1
+                }
+            }
+            if ($status -eq 0) {
+                Write-Host 'Existing installation kept; nothing was changed.'
+            } else {
+                Write-Host 'Existing installation kept, but it does not match the payload/config; re-run and choose reinstall to fix.'
+            }
+            exit $status
+        }
+
+        if ($choice -eq 'remove') {
+            Remove-Item -LiteralPath $srepDir -Recurse -Force
+            Remove-Item -LiteralPath $targetCfg1 -Force
+            Write-Host "Removed SREP from the ESP on ${letter}:\"
+            Write-Host '  EFI\SREP\'
+            Write-Host '  SREP_Config.cfg'
+            Write-Host ''
+            Write-Host 'Remaining manual step - remove the registered driver entry (the OS cannot'
+            Write-Host 'modify UEFI boot variables):'
+            Write-Host '  1. Boot the setup stick and hold ESC at the "skip startup.nsh" prompt to get'
+            Write-Host '     an interactive UEFI Shell.'
+            Write-Host '  2. Run:'
+            Write-Host '       bcfg driver rm 0'
+            Write-Host '       bcfg driver dump'
+            Write-Host '     (bcfg driver dump must no longer list SREP-Patch)'
+            Write-Host '  3. Type exit, remove the stick and reboot.'
+            exit 0
+        }
+
+        Write-Host "Reinstalling SREP on ${letter}:\ ..."
+    }
+
     if (-not (Test-Path -LiteralPath $srepDir)) {
         New-Item -ItemType Directory -Path $srepDir -Force | Out-Null
     }
