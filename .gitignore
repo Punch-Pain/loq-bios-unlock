@@ -1,0 +1,17 @@
+# OS debris
+System Volume Information/
+.DS_Store
+__MACOSX/
+Thumbs.db
+
+# BIOS / firmware workflow artifacts
+*.ROM
+*.ROM.dump/
+*.report.txt
+signed_SE.ROM*
+secn*.exe
+osdump/
+work/
+
+# Python
+__pycache__/

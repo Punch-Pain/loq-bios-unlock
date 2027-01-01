@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Install the SREP driver files onto the internal EFI System Partition (persistent).
+# Usage: sudo ./scripts/install_esp.sh [/dev/nvme0n1p1 | /boot/efi]
+set -euo pipefail
+
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+[[ $EUID -eq 0 ]] || die "must be run as root: sudo $0"
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SRC_EFI="$REPO_ROOT/payload/EFI/Boot/BOOTX64.efi"
+SRC_CFG="$REPO_ROOT/payload/SREP_Config.cfg"
+
+[[ -f "$SRC_EFI" ]] || die "payload file missing: $SRC_EFI"
+[[ -f "$SRC_CFG" ]] || die "payload file missing: $SRC_CFG"
+
+TEMP_MOUNT=""
+cleanup() {
+    if [[ -n "$TEMP_MOUNT" ]]; then
+        sync
+        umount "$TEMP_MOUNT" 2>/dev/null || true
+        rmdir "$TEMP_MOUNT" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+
+# --- Locate the ESP ----------------------------------------------------------
+
+ESP_MOUNT=""
+
+find_mounted_esp() {
+    local mp src fstype
+    for mp in /boot/efi /efi /boot; do
+        fstype="$(findmnt -n -o FSTYPE -M "$mp" 2>/dev/null || true)"
+        src="$(findmnt -n -o SOURCE -M "$mp" 2>/dev/null || true)"
+        if [[ -n "$src" && "$fstype" == "vfat" ]]; then
+            echo "$mp"
+            return 0
+        fi
+    done
+    return 1
+}
+
+find_esp_partition() {
+    local line name ptype
+    # Prefer partitions with the EFI System Partition type GUID.
+    while IFS= read -r line; do
+        name="$(sed -n 's/.*NAME="\([^"]*\)".*/\1/p' <<<"$line")"
+        ptype="$(sed -n 's/.*PARTTYPE="\([^"]*\)".*/\1/p' <<<"$line")"
+        if [[ -n "$name" && "${ptype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]]; then
+            echo "$name"
+            return 0
+        fi
+    done < <(lsblk -Prno NAME,PARTTYPE 2>/dev/null || true)
+    # Fallback: first vfat partition.
+    local dev
+    while IFS= read -r dev; do
+        if [[ -n "$dev" ]]; then
+            echo "$dev"
+            return 0
+        fi
+    done < <(blkid -t TYPE=vfat -o device 2>/dev/null || true)
+    return 1
+}
+
+mount_esp_device() {
+    local dev="$1" fstype
+    [[ -b "$dev" ]] || die "not a block device: $dev"
+    # Reuse an existing mount point if the device is already mounted.
+    local existing
+    existing="$(findmnt -n -o TARGET -S "$dev" 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$existing" ]]; then
+        ESP_MOUNT="$existing"
+        return 0
+    fi
+    fstype="$(blkid -o value -s TYPE "$dev" 2>/dev/null || true)"
+    [[ "$fstype" == "vfat" ]] || die "$dev is not a vfat filesystem (detected: ${fstype:-unknown})"
+    TEMP_MOUNT="$(mktemp -d /tmp/srep-esp.XXXXXX)"
+    mount -t vfat "$dev" "$TEMP_MOUNT" || die "failed to mount $dev"
+    ESP_MOUNT="$TEMP_MOUNT"
+}
+
+if [[ $# -ge 1 ]]; then
+    if [[ -d "$1" ]]; then
+        fstype="$(findmnt -n -o FSTYPE -M "$1" 2>/dev/null || true)"
+        [[ "$fstype" == "vfat" ]] || die "$1 is not a mounted vfat filesystem"
+        ESP_MOUNT="$1"
+    elif [[ -b "$1" ]]; then
+        mount_esp_device "$1"
+    else
+        die "$1 is neither a block device nor a directory"
+    fi
+else
+    ESP_MOUNT="$(find_mounted_esp || true)"
+    if [[ -z "$ESP_MOUNT" ]]; then
+        ESP_DEV="$(find_esp_partition || true)"
+        [[ -n "$ESP_DEV" ]] || die "could not locate an EFI System Partition; pass one explicitly, e.g. $0 /dev/nvme0n1p1"
+        mount_esp_device "$ESP_DEV"
+    fi
+fi
+
+[[ -d "$ESP_MOUNT" ]] || die "ESP mount point not found: $ESP_MOUNT"
+
+# --- Copy payload ------------------------------------------------------------
+
+mkdir -p "$ESP_MOUNT/EFI/SREP"
+cp -f "$SRC_EFI" "$ESP_MOUNT/EFI/SREP/BOOTX64.efi"
+cp -f "$SRC_CFG" "$ESP_MOUNT/SREP_Config.cfg"
+cp -f "$SRC_CFG" "$ESP_MOUNT/EFI/SREP/SREP_Config.cfg"
+sync
+
+cat <<EOF
+
+Installed on ESP mounted at $ESP_MOUNT:
+  EFI/SREP/BOOTX64.efi
+  SREP_Config.cfg
+  EFI/SREP/SREP_Config.cfg
+
+Remaining manual step - register the driver in the UEFI boot variables:
+  1. Boot the USB with the UEFI Shell (F12). startup.nsh on the USB registers
+     the driver automatically.
+  2. Or run it manually from the UEFI Shell:
+       bcfg driver add 0 fsX:\\EFI\\SREP\\BOOTX64.efi "SREP-Patch"
+       bcfg driver dump
+     (replace fsX with the internal ESP, e.g. fs0)
+  3. Reboot and press F2 - the Advanced tab should now be visible.
+EOF
