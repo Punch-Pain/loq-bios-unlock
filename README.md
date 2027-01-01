@@ -17,7 +17,7 @@ by firmware, not by SKU. Other models: see **Add support for another model**.
 > Check your model and BIOS version against the table above before
 > running anything. RUN AT YOUR OWN RISK!
 
-## Setup
+## How to Install
 
 The installer detects the machine, stages SREP on the EFI partition, and prepares the USB stick. The rest happens during boot.
 
@@ -55,7 +55,7 @@ Needs an administrator PowerShell and a USB stick already formatted FAT32.
 SREP 0.1.4c is registered once as a DXE driver on the EFI partition. On every boot it patches `H2OFormBrowserDxe` in memory, flipping the hidden flags of the Advanced, Power/Thermal and Main form sets. Nothing is flashed and no NVRAM is written; deleting the driver restores the stock setup.
 </details>
 
-## Remove
+## How to Remove
 
 Removing the driver brings the stock setup back.
 
