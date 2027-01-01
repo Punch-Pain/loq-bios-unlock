@@ -45,6 +45,7 @@ PR title: `fix: <area>: <what>` — e.g. `fix: install.sh: ESP fallback picks US
 
 ## Rules
 
+- One thing per PR: a device, a fix, or a doc change — never mixed.
 - No binaries in the repo. Firmware and third-party tools are downloaded on
   demand by the scripts.
 - Error messages are plain language: what failed and how to fix it.
