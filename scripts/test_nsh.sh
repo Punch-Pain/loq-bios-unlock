@@ -42,7 +42,7 @@ done
 [[ $EUID -eq 0 ]] || { echo "run as root (sudo) — image builds need losetup" >&2; exit 2; }
 SUDO=""
 
-WORK="$(mktemp -d /tmp/opencode/nsh-test.XXXXXX)"
+WORK="$(mktemp -d)"
 LOOP=""
 cleanup() {
     [[ -n "$LOOP" ]] && $SUDO losetup -d "$LOOP" 2>/dev/null || true

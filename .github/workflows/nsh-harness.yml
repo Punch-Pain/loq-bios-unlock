@@ -1,34 +1,29 @@
-name: ci
+name: nsh-harness
+
+# Heavy: boots the UEFI Shell under QEMU/OVMF. Runs ONLY when the autorun
+# or its environment changes (or manually via workflow_dispatch) to keep
+# CI usage low. TCG emulation on shared runners: allow ~10 minutes.
 
 on:
   push:
+    paths:
+      - payload/startup.nsh
+      - payload/EFI/Boot/BOOTX64_SHELL.efi
+      - scripts/test_nsh.sh
+      - .github/workflows/nsh-harness.yml
   pull_request:
+    paths:
+      - payload/startup.nsh
+      - payload/EFI/Boot/BOOTX64_SHELL.efi
+      - scripts/test_nsh.sh
+      - .github/workflows/nsh-harness.yml
+  workflow_dispatch:
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install lint tools
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
-      - name: bash syntax + shellcheck
-        run: |
-          bash -n scripts/*.sh
-          shellcheck --severity=error scripts/*.sh
-      - name: python compile
-        run: python3 -m py_compile scripts/gen_config.py scripts/ifr.py
-      - name: powershell parse
-        run: |
-          sudo snap install powershell --classic
-          for f in scripts/*.ps1; do
-            echo "parsing $f"
-            pwsh -NoProfile -Command "[System.Management.Automation.Language.Parser]::ParseFile('$PWD/$f', [ref]\$null, [ref]\$e) | Out-Null; if (\$e) { \$e | ForEach-Object { Write-Host \$_.Message }; exit 1 }"
-          done
-
   nsh-harness:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install QEMU + OVMF + FAT tools
         run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf mtools dosfstools util-linux
       - name: Locate OVMF firmware
