@@ -1,191 +1,132 @@
-# Lenovo LOQ — Advanced BIOS Unlock
+# Lenovo LOQ BIOS unlock
 
-Unlocks the hidden **Advanced** and **Power/Thermal** tabs in the F2 BIOS
-setup. SREP patches `H2OFormBrowserDxe` in memory on every boot — nothing
-is flashed, no NVRAM is written.
+Shows the hidden **Advanced** and **Power/Thermal** tabs in the F2 BIOS setup on a supported Lenovo LOQ.
+
+| | |
+|---|---|
+| Machine | Lenovo LOQ Essential 15IRX11 (type 83SC) |
+| BIOS | SECN22WW or SECN26WW |
+| Config | `configs/lenovo_loq_15irx11_83sc.cfg` |
+
+One BIOS image covers every 83SC SKU (i5 or i7, any GPU); support is keyed by firmware, not by SKU.
 
 > [!WARNING]
-> Verified only on the devices listed below. GPL-3.0, no warranty; the
-> third-party payload is not covered by that license (`THIRD_PARTY_NOTICES.md`).
-> You are responsible for what you run.
+> This changes what runs at every boot. It is verified only on the machine
+> and BIOS versions listed above; running it on other firmware has no
+> guaranteed recovery. GPL-3.0, no warranty — and the third-party payload
+> is not covered by that license (`THIRD_PARTY_NOTICES.md`).
 
-## Supported devices
+## Setup
 
-| Device | BIOS | Config |
-|---|---|---|
-| LOQ Essential 15IRX11 (machine type 83SC) | SECN22WW / SECN26WW | `configs/lenovo_loq_15irx11_83sc.cfg` |
+The installer detects the machine, stages SREP on the EFI partition, and prepares the USB stick. The rest happens during boot.
 
-One BIOS image ships for all 83SC SKUs (i5/i7, any GPU) — the config is keyed
-by firmware, not SKU. Other models: see **Not supported yet?** under your OS.
+### Linux
 
-## Linux
+Needs root, `python3`, and a USB stick of 1 GB or more.
 
-Requires: USB stick (1 GB+), `python3`, root.
+> [!WARNING]
+> `install.sh` **formats the USB stick** as the setup stick, after a warning and a `yes` answer. Copy anything you want to keep off the stick first.
 
-### Setup
+1. Insert the USB stick.
+2. Run `sudo scripts/install.sh`.
+3. Read the detected machine and matched config, then answer `yes` when asked about formatting.
+4. Reboot and press `F12`; select the USB stick.
+5. The setup runs itself: the driver is registered, `SUCCESS` appears, a countdown ends, and the setup exits.
+6. Remove the stick, boot normally, press `F2`: **Advanced** is shown on every boot.
 
-1. Plug in a USB stick — everything on it will be erased.
-2. Run the installer:
+### Windows
 
-   ```bash
-   sudo scripts/install.sh
-   ```
+Needs an administrator PowerShell and a USB stick already formatted FAT32.
 
-   It detects your machine, picks the matching config, stages SREP on the
-   internal EFI partition, then formats the stick as the setup stick
-   (it warns you first and asks for `yes`).
-3. Reboot, press **F12**, select the USB. The setup runs itself: it
-   registers the SREP driver, shows SUCCESS, counts down and exits.
-4. Remove the stick. Press **F2** during startup — the Advanced tab is
-   there on every boot.
+> [!NOTE]
+> `install.ps1` copies the two setup files to the stick. It leaves the FAT32 formatting alone; nothing is erased.
 
-### Not supported yet?
+1. Insert the FAT32 stick.
+2. Run `.\scripts\install.ps1`.
+3. Answer the warning. The installer stages the driver on the EFI partition and copies the setup files to the stick.
+4. Reboot and press `F12`; select the USB stick.
+5. Wait for `SUCCESS` and the countdown, then remove the stick.
+6. Press `F2` at startup: **Advanced** is shown on every boot.
 
-If no config exists for your machine, the installer tells you and exits.
-To add support:
+<details>
+<summary>How the patch works</summary>
 
-1. Download your model's BIOS update from Lenovo support.
-2. Generate a config from it (needs `p7zip` and `uefitool` installed):
+SREP 0.1.4c is registered once as a DXE driver on the EFI partition. On every boot it patches `H2OFormBrowserDxe` in memory, flipping the hidden flags of the Advanced, Power/Thermal and Main form sets. Nothing is flashed and no NVRAM is written; deleting the driver restores the stock setup.
+</details>
 
-   ```bash
+## Remove
+
+Removing the driver brings the stock setup back.
+
+### Linux
+
+1. Run `sudo scripts/install.sh` again and choose **remove**. The SREP files are deleted from the EFI partition.
+2. Boot the setup stick and hold `ESC` at the `skip startup.nsh` prompt.
+3. Run `bcfg driver rm 0`, then `bcfg driver dump`. `SREP-Patch` must no longer be listed.
+4. Reboot: stock setup restored.
+
+### Windows
+
+1. Run `.\scripts\install.ps1` again and choose **remove**.
+2. Boot the setup stick and hold `ESC` at the `skip startup.nsh` prompt.
+3. Run `bcfg driver rm 0`, then `bcfg driver dump`; `SREP-Patch` must be gone.
+4. Reboot: stock setup restored.
+
+## Diagnostics
+
+Two UTF-16 logs are written to the EFI partition or the stick: `SREP.log` (patch results) and `SREP_setup.log` (setup result). Collect readable UTF-8 copies to attach to an issue.
+
+### Linux
+
+```sh
+sudo scripts/collect_logs.sh --esp
+sudo scripts/collect_logs.sh /dev/sdX1   # the USB stick
+```
+
+### Windows
+
+```powershell
+.\scripts\collect_logs.ps1 -Esp
+.\scripts\collect_logs.ps1 -UsbDrive E
+```
+
+## Add support for another model
+
+No config yet? The installer prints the machine's details and exits.
+
+1. Download that model's BIOS update from Lenovo support.
+2. Generate the config:
+
+   ```sh
    python3 scripts/gen_config.py --bios <downloaded.exe> --device "Friendly Name"
    ```
 
-3. Re-run the installer — your new config is picked up automatically:
+   It extracts the firmware, identifies the BIOS, and derives the patch patterns automatically.
+3. Re-run the installer.
 
-   ```bash
-   sudo scripts/install.sh
-   ```
+If it works, open a pull request with the new config and a table row.
 
-Boot the stick and check F2; if it works, open a PR with the new config
-file and a row in the table above.
+### Linux
 
-### Remove
+The generator needs `p7zip` and `uefitool`.
 
-1. Re-run the installer and choose **remove** at the prompt:
+### Windows
 
-   ```bash
-   sudo scripts/install.sh
-   ```
-
-2. Boot the setup stick, hold **ESC** at the "skip startup.nsh" prompt, then:
-
-   ```
-   bcfg driver rm 0
-   bcfg driver dump
-   ```
-
-3. Reboot — stock setup restored.
-
-### Diagnostics
-
-`SREP.log` (patch results) and `SREP_setup.log` (setup result) are written
-to the EFI partition or the stick. Collect them as plain UTF-8 text:
-
-```bash
-sudo scripts/collect_logs.sh --esp          # from the EFI partition
-sudo scripts/collect_logs.sh /dev/sdX1      # from the stick
-```
-
-Attach them when you open an issue.
-
-## Windows
-
-Requires: USB stick formatted FAT32, administrator.
-
-### Setup
-
-1. Format the stick as FAT32 (Disk Management, or `format E: /FS:FAT32`).
-2. Run the installer as admin:
-
-   ```powershell
-   .\scripts\install.ps1
-   ```
-
-   It detects your machine, picks the matching config, stages SREP on the
-   internal EFI partition, then writes the two setup files onto the stick
-   (it warns you first and asks for `yes`).
-3. Reboot, press **F12**, select the USB. The setup runs itself: it
-   registers the SREP driver, shows SUCCESS, counts down and exits.
-4. Remove the stick. Press **F2** during startup — the Advanced tab is
-   there on every boot.
-
-### Not supported yet?
-
-If no config exists for your machine, the installer tells you and exits.
-To add support:
-
-1. Download your model's BIOS update from Lenovo support.
-2. Generate a config from it (needs 7-Zip and UEFIExtract on PATH):
-
-   ```powershell
-   python scripts/gen_config.py --bios <downloaded.exe> --device "Friendly Name"
-   ```
-
-3. Re-run the installer — your new config is picked up automatically:
-
-   ```powershell
-   .\scripts\install.ps1
-   ```
-
-Boot the stick and check F2; if it works, open a PR with the new config
-file and a row in the table above.
-
-### Remove
-
-1. Re-run the installer and choose **remove** at the prompt.
-2. Boot the setup stick, hold **ESC** at the "skip startup.nsh" prompt, then:
-
-   ```
-   bcfg driver rm 0
-   bcfg driver dump
-   ```
-
-3. Reboot — stock setup restored.
-
-### Diagnostics
-
-`SREP.log` (patch results) and `SREP_setup.log` (setup result) are written
-to the EFI partition or the stick. Collect them as plain UTF-8 text:
-
-```powershell
-.\scripts\collect_logs.ps1 -Esp             # from the EFI partition
-.\scripts\collect_logs.ps1 -UsbDrive E      # from the stick
-```
-
-Attach them when you open an issue.
-
-## How it works
-
-- SREP 0.1.4c is registered once as a DXE driver on the EFI partition
-  (the setup stick's `startup.nsh` runs `bcfg driver add` for you).
-- Every boot it flips the `isShown` flag of three form sets in
-  `H2OFormBrowserDxe`'s in-memory visibility table: Advanced,
-  Power/Thermal, Main.
-- Why not a one-shot USB boot? This firmware's F12 menu lists only
-  devices — no setup entry — so a session patch can never be verified
-  before it dies with the reboot. The persistent driver is the only
-  working flow (this also explains the second symptom in issue #1).
+The generator needs 7-Zip and `UEFIExtract` on `PATH`.
 
 ## Development
 
 - `sudo scripts/install.sh --check` (Linux) / `.\scripts\install.ps1 -Check`
-  (Windows) — prints the detected machine and the config it matches,
-  writes nothing.
-- `sudo scripts/test_nsh.sh` — boots `payload/startup.nsh` under
-  QEMU + OVMF and asserts both branches (needs `qemu-system-x86_64`,
-  `edk2-ovmf`).
-- `documentation/loq_83sc.json` lists every setting in the Advanced and
-  Power menus (regenerate: `python3 scripts/gen_config.py --doc <file>`).
+  (Windows) — prints the detected machine and matched config, writes nothing.
+- `sudo scripts/test_nsh.sh` — boots the autorun under QEMU and OVMF and
+  checks both outcomes; needs `qemu-system-x86_64` and `edk2-ovmf`.
+- Every Advanced and Power setting is listed in `documentation/loq_83sc.json`.
 
 ## Credits
 
-- SREP (SmokelessRuntimeEFIPatcher) by James (SmokelessCPU) — mirror:
-  https://github.com/hboyd2003/SmokelessRuntimeEFIPatcher
-- UEFI Shell — TianoCore / EDK2
-- Firmware-mismatch case study: https://github.com/Punch-Pain/loq-bios-unlock/issues/1
+SREP (SmokelessRuntimeEFIPatcher) by James (SmokelessCPU), mirror: https://github.com/hboyd2003/SmokelessRuntimeEFIPatcher. UEFI Shell from TianoCore/EDK2. Full attribution in `THIRD_PARTY_NOTICES.md`.
 
-See `THIRD_PARTY_NOTICES.md` for attribution and licensing.
+GPL-3.0, no warranty. The third-party payload is not covered.
 
 ---
 
