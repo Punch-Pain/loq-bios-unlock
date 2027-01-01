@@ -3,11 +3,11 @@ cls
 echo ============================================================
 echo   SREP BIOS Unlock - one-time setup
 echo ============================================================
-echo.
+echo
 echo  This registers the SREP driver on this computer's EFI
 echo  partition so the hidden Advanced BIOS tab shows on
 echo  every boot. It runs automatically - do not type anything.
-echo.
+echo
 echo  Scanning for the SREP installation...
 map -r
 set -v ADDED FALSE
@@ -21,10 +21,10 @@ endfor
 if %ADDED% == TRUE then
   date > SREP_setup.log
   bcfg driver dump >> SREP_setup.log
-  echo.
+  echo
   echo  SUCCESS - the SREP driver is registered.
   echo  A log was saved on this USB stick: SREP_setup.log
-  echo.
+  echo
   echo  Next steps:
   echo    1. Remove this USB stick now.
   echo    2. The computer restarts normally when this screen closes.
@@ -33,15 +33,15 @@ if %ADDED% == TRUE then
 else
   date > SREP_setup.log
   echo  FAILED - SREP was not found on any EFI partition. Run the install_esp script first. >> SREP_setup.log
-  echo.
+  echo
   echo  FAILED - SREP is not installed on this computer's EFI
   echo  partition yet. Run the install_esp script from Linux or
   echo  Windows first, then boot this stick again.
-  echo.
+  echo
   echo  Details were saved on this USB stick: SREP_setup.log
   echo  Attach that file if you open a GitHub issue.
 endif
-echo.
+echo
 echo  Exiting in 60 seconds...
 stall 30000000
 echo  ... 30 seconds
