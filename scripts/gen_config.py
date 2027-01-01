@@ -20,8 +20,11 @@ Output of the generated config:
                 already supported") and write nothing. Otherwise write
                 configs/<name>.cfg, where <name> is the pinned device name if
                 the BIOS is known to this repo, else the identified firmware
-                version lowercased (e.g. configs/kfcn29ww.cfg), so the user can
-                test it and open a PR.
+                version lowercased (e.g. configs/kfcn29ww.cfg), and add or
+                refresh the configs/catalog.json entry for it (device name,
+                bios_prefix = firmware tag with trailing digits/WW stripped,
+                e.g. SECN26WW -> SECN) so that scripts/install.sh and
+                scripts/install.ps1 pick it up automatically.
 
 The three GUIDs already known to this repo (KNOWN_PATTERNS, the ones baked
 into configs/lenovo_loq_15irx11_83sc.cfg) are kept purely as a cross-check: if
@@ -44,6 +47,7 @@ Usage:
   python3 scripts/gen_config.py --bios /path/secn26ww.exe
   python3 scripts/gen_config.py --bios /dir/with/signed_SE.ROM
   python3 scripts/gen_config.py --bios https://... --emit /tmp/out.cfg
+  python3 scripts/gen_config.py --bios /path/other.exe --device "Lenovo LOQ 15IRX9"
   python3 scripts/gen_config.py --doc documentation/loq_83sc.json
 """
 
@@ -63,6 +67,7 @@ import ifr  # noqa: E402  (sibling module: scripts/ifr.py)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIGS_DIR = REPO_ROOT / "configs"
+CATALOG_PATH = CONFIGS_DIR / "catalog.json"
 
 # --- firmware known to this repo -------------------------------------------
 # key -> (download URL, expected SHA-256, device config basename)
@@ -278,6 +283,55 @@ def resolve_targets(pe: bytes, ifr_data: "ifr.IfrData"):
     return found, missing
 
 
+def bios_prefix(version: str | None) -> str:
+    """Firmware family tag of a BIOS version: trailing digits/WW stripped.
+
+    SECN26WW -> SECN. Returns "" when no version tag is known.
+    """
+    if not version:
+        return ""
+    return re.sub(r"\d.*$", "", version.strip().upper())
+
+
+def update_catalog(config_name: str, device: str, prefix: str) -> str:
+    """Add or refresh the configs/catalog.json entry for config_name.
+
+    Keeps any other fields an entry already has (vendor, mtm, family, ...).
+    Returns the catalog path relative to the repository root.
+    """
+    catalog = {"devices": []}
+    if CATALOG_PATH.is_file():
+        try:
+            loaded = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            die(f"{CATALOG_PATH.relative_to(REPO_ROOT)} is not valid JSON "
+                f"({exc}); fix or delete it and rerun")
+        if not (isinstance(loaded, dict)
+                and isinstance(loaded.get("devices"), list)):
+            die(f"{CATALOG_PATH.relative_to(REPO_ROOT)} has no \"devices\" "
+                "list; fix or delete it and rerun")
+        catalog = loaded
+    entry = {"config": config_name, "device": device}
+    if prefix:
+        entry["bios_prefix"] = prefix
+    devices = catalog["devices"]
+    for index, existing in enumerate(devices):
+        if isinstance(existing, dict) and existing.get("config") == config_name:
+            refreshed = dict(existing)
+            refreshed["config"] = config_name
+            refreshed["device"] = device
+            if prefix:
+                refreshed["bios_prefix"] = prefix
+            devices[index] = refreshed
+            break
+    else:
+        devices.append(entry)
+    CATALOG_PATH.write_text(
+        json.dumps(catalog, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8")
+    return str(CATALOG_PATH.relative_to(REPO_ROOT))
+
+
 def write_doc(path: Path, ifr_data: "ifr.IfrData", bios: str, sha256: str) -> None:
     """Write the settings documentation JSON for DOC_TITLES."""
     doc = {
@@ -310,6 +364,10 @@ def main() -> None:
     ap.add_argument("--emit", metavar="OUT",
                     help="write the generated SREP config to OUT (default: match "
                          "against configs/*.cfg and auto-write configs/<device>.cfg)")
+    ap.add_argument("--device", default="", metavar="NAME",
+                    help="friendly device name for the new configs/catalog.json "
+                         "entry (default: the pinned device name, else the "
+                         "firmware version)")
     ap.add_argument("--doc", metavar="OUT",
                     help="write the settings documentation JSON "
                          f"(form sets: {', '.join(DOC_TITLES)}) to OUT")
@@ -429,8 +487,10 @@ def main() -> None:
             else:
                 if args.bios in PINNED_BIOS:
                     device = PINNED_BIOS[args.bios][2]
+                    friendly = args.device or DEVICE_NAME
                 elif version:
                     device = version.lower()
+                    friendly = args.device or device
                 else:
                     die("could not identify a BIOS version tag in the firmware, "
                         "so the new config has no automatic name — rerun with "
@@ -438,13 +498,18 @@ def main() -> None:
                 out = CONFIGS_DIR / f"{device}.cfg"
                 out.write_text(config_text)
                 rel = out.relative_to(REPO_ROOT)
+                catalog_rel = update_catalog(out.name, friendly,
+                                             bios_prefix(version))
                 print(f"\nwrote {rel} (new device)")
-                print(f"Test it: sudo scripts/install_esp.sh --config {rel}"
-                      " then sudo scripts/make_usb.sh /dev/sdX")
-                print("         (Windows: .\\scripts\\install_esp.ps1 -Config "
-                      f"{rel} then .\\scripts\\make_usb.ps1 -Drive E:)")
+                print(f"catalog: {catalog_rel} entry for {out.name} "
+                      f"added/refreshed (device: {friendly}, bios_prefix: "
+                      f"{bios_prefix(version) or '(none)'})")
+                print("Next: re-run scripts/install.sh (Linux) or "
+                      "install.ps1 (Windows) — it will detect your machine "
+                      "and use this config.")
                 print("If it works on your device, open a PR adding this config "
-                      "file and a row to the Supported devices table in README.md.")
+                      "file, its catalog entry and a row to the Supported "
+                      "devices table in README.md.")
         if args.doc:
             bios_name = (args.bios.upper() if args.bios in PINNED_BIOS
                          else (version or exe.stem.upper()))

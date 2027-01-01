@@ -1,0 +1,12 @@
+{
+  "devices": [
+    {
+      "config": "lenovo_loq_15irx11_83sc.cfg",
+      "device": "Lenovo LOQ Essential 15IRX11 (83SC)",
+      "vendor": "LENOVO",
+      "mtm": "83SC",
+      "family": "LOQ Essential 15IRX11",
+      "bios_prefix": "SECN"
+    }
+  ]
+}

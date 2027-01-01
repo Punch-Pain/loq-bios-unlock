@@ -55,7 +55,7 @@ fetched on demand by the scripts instead:
 | CHIPSEC | third-party bulk; not needed by any shipped script |
 | UEFITool NE, UEFIExtract NE, IFRExtractor RS, Universal IFR Extractor, 7za binaries | third-party binaries; `gen_config.py` expects `7z` and `uefiextract` installed locally |
 | UMAF (Smokeless UMAF) | not required for this unlock; third-party redistribution without a license |
-| Prebuilt USB image / extra EFI payloads | replaced by `scripts/make_usb.sh` / `make_usb.ps1` |
+| Prebuilt USB image / extra EFI payloads | replaced by `scripts/install.sh` / `install.ps1` (USB step) |
 
 ---
 

@@ -63,7 +63,14 @@ EOF
     local _; for _ in $(seq 1 20); do [[ -b "${LOOP}p1" ]] && break; sleep 0.5; done
     [[ -b "${LOOP}p1" ]] || { echo "partition never appeared on $LOOP" >&2; exit 2; }
     part="${LOOP}p1"
-    $SUDO mkfs.vfat -F 32 -n SREPTEST "$part" >/dev/null
+    # udev race: the partition node can exist before the kernel binds it
+    # (mkfs gets ENXIO). Retry a few times.
+    local _a
+    for _a in 1 2 3 4 5; do
+        if $SUDO mkfs.vfat -F 32 -n SREPTEST "$part" >/dev/null 2>&1; then break; fi
+        [[ $_a -eq 5 ]] && { $SUDO mkfs.vfat -F 32 -n SREPTEST "$part"; exit 2; }
+        sleep 1
+    done
     $SUDO mmd -i "$part" ::/EFI ::/EFI/Boot
     $SUDO mcopy -i "$part" "$SHELL_EFI" ::/EFI/Boot/BOOTX64.EFI
     $SUDO mcopy -i "$part" "$NSH" ::/

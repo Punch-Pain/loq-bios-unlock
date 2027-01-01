@@ -92,52 +92,52 @@ else
   echo  Windows first, then boot this stick again.
   if exist fs0:\startup.nsh then
     date > fs0:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs0:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs0:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
   if exist fs1:\startup.nsh then
     date > fs1:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs1:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs1:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
   if exist fs2:\startup.nsh then
     date > fs2:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs2:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs2:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
   if exist fs3:\startup.nsh then
     date > fs3:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs3:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs3:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
   if exist fs4:\startup.nsh then
     date > fs4:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs4:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs4:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
   if exist fs5:\startup.nsh then
     date > fs5:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs5:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs5:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
   if exist fs6:\startup.nsh then
     date > fs6:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs6:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs6:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
   if exist fs7:\startup.nsh then
     date > fs7:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs7:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs7:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
   if exist fs8:\startup.nsh then
     date > fs8:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs8:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs8:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
   if exist fs9:\startup.nsh then
     date > fs9:\SREP_setup.log
-    echo  FAILED, SREP was not found on any EFI partition. Run the install_esp script first. >> fs9:\SREP_setup.log
+    echo  FAILED, SREP was not found on any EFI partition. Run the install script first. >> fs9:\SREP_setup.log
     echo  Details were saved on this USB stick: SREP_setup.log
   endif
 endif

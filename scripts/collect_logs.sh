@@ -71,7 +71,7 @@ fi
 
 [[ $EUID -eq 0 ]] || die "must be run as root: sudo $0"
 
-# --- Locate the ESP (same logic as scripts/install_esp.sh) -------------------
+# --- Locate the ESP (same logic as scripts/install.sh (ESP step)) -------------------
 
 find_mounted_esp() {
     local mp src fstype
