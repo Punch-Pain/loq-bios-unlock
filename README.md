@@ -1,9 +1,11 @@
 <img width="1280" height="640" alt="Group" src="https://github.com/user-attachments/assets/b3bdb94c-0744-4ba9-a533-f388b426d356" />
 
 <div align=center>
-![GitHub last commit](https://img.shields.io/github/last-commit/Punch-Pain/loq-bios-unlock?style=for-the-badge&labelColor=5e0000&color=d3d3d3)
-![GitHub Repo stars](https://img.shields.io/github/stars/Punch-Pain/loq-bios-unlock?style=for-the-badge&labelColor=5e0000&color=d3d3d3)
-![GitHub repo size](https://img.shields.io/github/repo-size/Punch-Pain/loq-bios-unlock?style=for-the-badge&labelColor=5e0000&color=d3d3d3)
+
+![GitHub last commit](https://img.shields.io/github/last-commit/Punch-Pain/loq-bios-unlock?style=for-the-badge&labelColor=d3d3d3&color=5e0000)
+![GitHub Repo stars](https://img.shields.io/github/stars/Punch-Pain/loq-bios-unlock?style=for-the-badge&labelColor=d3d3d3&color=5e0000)
+![GitHub repo size](https://img.shields.io/github/repo-size/Punch-Pain/loq-bios-unlock?style=for-the-badge&labelColor=d3d3d3&color=5e0000)
+
 </div>
 
 # Lenovo BIOS Unlock 
