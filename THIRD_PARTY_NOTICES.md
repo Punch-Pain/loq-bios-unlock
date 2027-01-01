@@ -25,9 +25,9 @@ third-party components below. Each component remains under its own terms.
   received, solely so the unlock procedure stays reproducible. If you are the
   author and want it removed, open an issue and it will be removed promptly.
 
-`configs/lenovo_loq_15irx11_83sc.cfg` (shipped as `SREP_Config.cfg` on the
-USB/ESP) is an original configuration file written for this project, not part
-of upstream SREP.
+`configs/lenovo_loq_15irx11_83sc.cfg` is an original configuration file written
+for this project, not part of upstream SREP. The installer stages it on the EFI
+partition as `SREP_Config.cfg`; the USB stick carries no config.
 
 ### UEFI Shell
 
@@ -37,9 +37,10 @@ of upstream SREP.
 - **License:** BSD 2-Clause Patent (the edk2 "BSD+Patent" license) —
   https://spdx.org/licenses/BSD-2-Clause-Patent.html
 
-*Note:* the binary was obtained as part of a pre-built tool package rather than
-directly from an edk2 release, so its exact upstream build is presumed rather
-than documented. The edk2 license permits redistribution with attribution.
+*Note:* the binary is an upstream CI build of
+https://github.com/UEFI-Shell/UEFI-Shell (the build path embedded in the binary
+points at that repository's CI), not an edk2 release build. The edk2 license
+permits redistribution with attribution.
 
 ---
 
@@ -56,6 +57,9 @@ fetched on demand by the scripts instead:
 | UEFITool NE, UEFIExtract NE, IFRExtractor RS, Universal IFR Extractor, 7za binaries | third-party binaries; `gen_config.py` expects `7z` and `uefiextract` installed locally |
 | UMAF (Smokeless UMAF) | not required for this unlock; third-party redistribution without a license |
 | Prebuilt USB image / extra EFI payloads | replaced by `scripts/install.sh` / `install.ps1` (USB step) |
+
+`documentation/loq_83sc.json` is derived from Lenovo's BIOS IFR data and is kept
+as a fair-use reference, on the same terms as the firmware artifacts removed above.
 
 ---
 

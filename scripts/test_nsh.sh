@@ -19,23 +19,80 @@
 
 set -euo pipefail
 
+OVMF_CODE_SET=0
+OVMF_VARS_SET=0
+[[ -n "${OVMF_CODE:-}" ]] && OVMF_CODE_SET=1
+[[ -n "${OVMF_VARS:-}" ]] && OVMF_VARS_SET=1
 OVMF_CODE="${OVMF_CODE:-/usr/share/edk2/OVMF_CODE_4M.fd}"
 OVMF_VARS_SRC="${OVMF_VARS:-/usr/share/edk2/OVMF_VARS_4M.fd}"
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --ovmf-code) OVMF_CODE="$2"; shift 2 ;;
+        --ovmf-code)
+            [[ $# -ge 2 && -n "$2" ]] || {
+                echo "missing value for --ovmf-code (usage: $0 [--ovmf-code /path/to/OVMF_CODE_4M.fd])" >&2
+                exit 2
+            }
+            OVMF_CODE="$2"
+            OVMF_CODE_SET=1
+            shift 2
+            ;;
+        --ovmf-code=*)
+            OVMF_CODE="${1#*=}"
+            [[ -n "$OVMF_CODE" ]] || {
+                echo "missing value for --ovmf-code (usage: $0 [--ovmf-code /path/to/OVMF_CODE_4M.fd])" >&2
+                exit 2
+            }
+            OVMF_CODE_SET=1
+            shift
+            ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
+
+# Probe the common OVMF locations when the default path is missing.
+probe_ovmf() {
+    local dir code vars
+    for dir in /usr/share/edk2 /usr/share/ovmf /usr/share/OVMF /usr/share/edk2/x64; do
+        for code in OVMF_CODE_4M.fd OVMF_CODE.4m.fd OVMF_CODE.4M.fd OVMF_CODE.fd; do
+            [[ -f "$dir/$code" ]] || continue
+            case "$code" in
+                OVMF_CODE_4M.fd) vars=OVMF_VARS_4M.fd ;;
+                OVMF_CODE.4m.fd) vars=OVMF_VARS.4m.fd ;;
+                OVMF_CODE.4M.fd) vars=OVMF_VARS.4M.fd ;;
+                OVMF_CODE.fd)    vars=OVMF_VARS.fd ;;
+            esac
+            if [[ -f "$dir/$vars" || $OVMF_VARS_SET -eq 1 ]]; then
+                OVMF_CODE="$dir/$code"
+                [[ $OVMF_VARS_SET -eq 1 ]] || OVMF_VARS_SRC="$dir/$vars"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+if [[ $OVMF_CODE_SET -eq 0 && ! -f "$OVMF_CODE" ]]; then
+    probe_ovmf || true
+fi
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SHELL_EFI="$REPO_ROOT/payload/EFI/Boot/BOOTX64_SHELL.efi"
 SREP_EFI="$REPO_ROOT/payload/EFI/Boot/BOOTX64.efi"
 NSH="$REPO_ROOT/payload/startup.nsh"
 
-for f in "$SHELL_EFI" "$SREP_EFI" "$NSH" "$OVMF_CODE" "$OVMF_VARS_SRC"; do
+for f in "$SHELL_EFI" "$SREP_EFI" "$NSH"; do
     [[ -f "$f" ]] || { echo "missing: $f" >&2; exit 2; }
 done
+if [[ ! -f "$OVMF_CODE" ]]; then
+    echo "OVMF code image not found: $OVMF_CODE" >&2
+    echo "Install edk2-ovmf or pass a code image with --ovmf-code /path/to/OVMF_CODE_4M.fd" >&2
+    exit 2
+fi
+if [[ ! -f "$OVMF_VARS_SRC" ]]; then
+    echo "OVMF vars image not found: $OVMF_VARS_SRC" >&2
+    echo "Install edk2-ovmf, set OVMF_VARS=/path/to/OVMF_VARS_4M.fd, or pass --ovmf-code /path/to/OVMF_CODE_4M.fd" >&2
+    exit 2
+fi
 for t in qemu-system-x86_64 mkfs.vfat mmd mcopy mtype losetup; do
     command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 2; }
 done

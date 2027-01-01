@@ -49,12 +49,13 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --esp)
-            [[ $# -ge 2 ]] || die "--esp needs a path argument (see --help)"
+            [[ $# -ge 2 && -n "$2" ]] || die "--esp needs a non-empty path argument (see --help)"
             ESP_ARG="$2"
             shift 2
             ;;
         --esp=*)
             ESP_ARG="${1#*=}"
+            [[ -n "$ESP_ARG" ]] || die "--esp needs a non-empty path argument (see --help)"
             shift
             ;;
         --skip-usb)
@@ -102,6 +103,16 @@ MTM="$(read_dmi product_name)"
 FAMILY="$(read_dmi product_family)"
 BIOS_VERSION="$(read_dmi bios_version)"
 
+# True when at least one of the DMI files is readable. VMs and containers
+# often expose none of them.
+DMI_READABLE=0
+for _dmi_file in sys_vendor product_name product_family bios_version; do
+    if [[ -r "$DMI_DIR/$_dmi_file" ]]; then
+        DMI_READABLE=1
+        break
+    fi
+done
+
 show_machine_info() {
     echo "Machine detected:"
     echo "  Vendor : ${VENDOR:-(unknown)}"
@@ -122,47 +133,83 @@ No config exists for this machine yet. To add support:
 EOF
 }
 
+dmi_unavailable_message() {
+    cat >&2 <<'EOF'
+SMBIOS/DMI data unavailable on this machine — cannot auto-detect the model.
+No SMBIOS/DMI product data could be read from /sys/class/dmi/id, so
+configs/catalog.json cannot be matched automatically. This is expected in
+some VMs and containers; run on the physical machine or in a VM that
+exposes SMBIOS data.
+EOF
+}
+
 # Print "<config file name>\n<device name>" for the catalog entry matching
-# this machine, or exit 1 when the catalog has no match.
-# Match rule: bios_version starts with bios_prefix AND (product_name == mtm
-# OR product_family == family); an entry with neither mtm nor family matches
-# on bios_prefix alone.
+# this machine, or exit 1 when the catalog has no match, or exit 2 when
+# configs/catalog.json is missing or invalid.
+# Match rules:
+#   - an entry with mtm or family matches when bios_version starts with
+#     bios_prefix AND (product_name == mtm OR product_family == family)
+#   - an entry without mtm/family matches only on an exact bios_version
+#   - an entry with neither mtm/family nor bios_version never matches
 match_config() {
-    [[ -f "$CATALOG" ]] || return 1
     python3 - "$CATALOG" "$MTM" "$FAMILY" "$BIOS_VERSION" <<'PY'
 import json
 import sys
 
 catalog_path, mtm, family, bios = sys.argv[1:5]
-mtm_l = mtm.strip().lower()
-family_l = family.strip().lower()
-bios_u = bios.strip().upper()
-if not bios_u:
-    sys.exit(1)
+
+
+def bad_catalog(detail):
+    sys.stderr.write(
+        "ERROR: configs/catalog.json is missing or invalid: %s\n" % detail)
+    sys.exit(2)
+
+
 try:
     with open(catalog_path, encoding="utf-8") as fh:
-        devices = json.load(fh).get("devices", [])
-except (OSError, ValueError):
-    sys.exit(1)
+        data = json.load(fh)
+except OSError as exc:
+    bad_catalog("cannot read %s (%s)" % (catalog_path, exc.strerror or exc))
+except ValueError as exc:
+    bad_catalog("not valid JSON (%s)" % exc)
+
+if not isinstance(data, dict):
+    bad_catalog("top-level JSON value must be an object")
+devices = data.get("devices")
+if not isinstance(devices, list):
+    bad_catalog('the "devices" field must be a list')
+for index, entry in enumerate(devices):
+    if not isinstance(entry, dict):
+        bad_catalog("devices[%d] must be an object" % index)
+    for key, value in entry.items():
+        if not isinstance(value, str):
+            bad_catalog("devices[%d].%s must be a string" % (index, key))
 
 
 def norm(value):
     return (value or "").strip()
 
 
+mtm_l = mtm.strip().lower()
+family_l = family.strip().lower()
+bios_u = bios.strip().upper()
+if not bios_u:
+    sys.exit(1)
+
 for entry in devices:
-    if not isinstance(entry, dict):
-        continue
-    prefix = norm(entry.get("bios_prefix")).upper()
-    if not prefix or not bios_u.startswith(prefix):
-        continue
     e_mtm = norm(entry.get("mtm")).lower()
     e_family = norm(entry.get("family")).lower()
-    if not e_mtm and not e_family:
-        matched = True
-    else:
+    if e_mtm or e_family:
+        prefix = norm(entry.get("bios_prefix")).upper()
+        if not prefix or not bios_u.startswith(prefix):
+            continue
         matched = bool(e_mtm and mtm_l == e_mtm) or bool(
             e_family and family_l == e_family)
+    else:
+        e_bios = norm(entry.get("bios_version")).upper()
+        if not e_bios:
+            continue
+        matched = bios_u == e_bios
     if not matched:
         continue
     config = norm(entry.get("config"))
@@ -177,13 +224,27 @@ PY
 
 command -v python3 >/dev/null 2>&1 || die "python3 is required (matches this machine against configs/catalog.json)"
 
-MATCH="$(match_config || true)"
-CFG_NAME="$(sed -n '1p' <<<"$MATCH")"
-DEVICE_LABEL="$(sed -n '2p' <<<"$MATCH")"
+MATCH=""
+MATCH_RC=0
+MATCH="$(match_config)" || MATCH_RC=$?
+if [[ $MATCH_RC -eq 2 ]]; then
+    # match_config already printed the catalog error.
+    exit 1
+fi
+CFG_NAME=""
+DEVICE_LABEL=""
+if [[ $MATCH_RC -eq 0 && -n "$MATCH" ]]; then
+    CFG_NAME="$(sed -n '1p' <<<"$MATCH")"
+    DEVICE_LABEL="$(sed -n '2p' <<<"$MATCH")"
+fi
 
 if [[ -z "$CFG_NAME" ]]; then
     show_machine_info
-    unsupported_next_steps
+    if [[ $DMI_READABLE -eq 0 || -z "$BIOS_VERSION" ]]; then
+        dmi_unavailable_message
+    else
+        unsupported_next_steps
+    fi
     exit 1
 fi
 
@@ -202,6 +263,123 @@ if [[ $CHECK -eq 1 ]]; then
 fi
 
 [[ $EUID -eq 0 ]] || die "must be run as root: sudo $0"
+
+# --- USB helpers -------------------------------------------------------------
+
+disk_of() {
+    local n="$1"
+    if [[ -e "/sys/class/block/$n/partition" ]]; then
+        basename "$(realpath "/sys/class/block/$n/..")"
+    else
+        echo "$n"
+    fi
+}
+
+# Print the whole-disk names backing a block device. Walks PKNAME up (for
+# partitions/md members) and also reports the bottom disks from lsblk's
+# inverse tree, because PKNAME is empty for dm/LVM/LUKS devices and md arrays
+# have several parents.
+backing_disks_of() {
+    local cur="$1" pk nm
+    [[ -b "$cur" ]] || return 0
+    while [[ -b "$cur" ]]; do
+        pk="$(lsblk -no PKNAME "$cur" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+        if [[ -n "$pk" ]]; then
+            cur="/dev/$pk"
+            continue
+        fi
+        nm="$(basename "$(readlink -f "$cur" 2>/dev/null || printf '%s' "$cur")")"
+        printf '%s\n' "$nm"
+        break
+    done
+    lsblk -srno NAME,TYPE "$1" 2>/dev/null | awk '$2 == "disk" || $2 == "loop" { print $1 }' || true
+}
+
+# Resolve a (possibly partition) device argument to the whole disk, run the
+# safety refusals (whole disk, USB only, not mounted, not the running system
+# disk, big enough) and fill DEV / NAME / MODEL / SIZE_BYTES / SIZE_H.
+check_usb_disk() {
+    local target="$1"
+    [[ -b "$target" ]] || die "block device not found: $target"
+    DEV="$(realpath "$target")"
+    NAME="$(basename "$DEV")"
+    # If a partition was given (e.g. /dev/sdb1, /dev/nvme0n1p1), use its parent disk.
+    if [[ -e "/sys/class/block/$NAME/partition" ]]; then
+        NAME="$(basename "$(realpath "/sys/class/block/$NAME/..")")"
+        DEV="/dev/$NAME"
+    fi
+    [[ -d "/sys/block/$NAME" ]] || die "$target is not a whole-disk block device"
+
+    # Only USB sticks may be wiped; an explicit device argument must not be
+    # able to bypass this check. Loop devices are accepted because they are
+    # virtual test devices and can never be the internal system disk.
+    local devtype rm tran
+    devtype="$(lsblk -dnro TYPE "$DEV" 2>/dev/null | tr -d '[:space:]' || true)"
+    rm="$(lsblk -dnro RM "$DEV" 2>/dev/null | tr -d '[:space:]' || true)"
+    tran="$(lsblk -dnro TRAN "$DEV" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$devtype" != "loop" && "$tran" != "usb" && "$rm" != "1" ]]; then
+        die "refusing to write to $DEV: this script only writes to USB sticks (need TRAN=usb or RM=1; detected TYPE=${devtype:-unknown}, TRAN=${tran:-none}, RM=${rm:-unknown}). Nothing was written."
+    fi
+
+    # Refuse if the disk or any of its partitions is mounted.
+    local src n mounted_src=""
+    while read -r src _; do
+        n="${src#/dev/}"
+        [[ "$n" == "$src" ]] && continue
+        [[ -e "/sys/class/block/$n" ]] || continue
+        if [[ "$(disk_of "$n")" == "$NAME" ]]; then
+            mounted_src="$src"
+            break
+        fi
+    done < /proc/mounts
+    [[ -z "$mounted_src" ]] || die "$DEV is mounted ($mounted_src). Unmount all partitions first."
+
+    # Refuse if the root filesystem lives on this disk, also when it is
+    # stacked on LVM/LUKS/md on top of this disk.
+    local root_src root_dev root_disk
+    root_src="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
+    root_src="${root_src%%[*}"   # strip btrfs subvolume suffix, e.g. /dev/sda2[/@]
+    root_dev="$(realpath -e "$root_src" 2>/dev/null || true)"
+    if [[ -n "$root_dev" && -b "$root_dev" ]]; then
+        while IFS= read -r root_disk; do
+            [[ -n "$root_disk" ]] || continue
+            [[ "$root_disk" != "$NAME" ]] || die "$DEV hosts the root filesystem ($root_src). Refusing to wipe the running system disk."
+        done < <(backing_disks_of "$root_dev")
+    fi
+
+    MODEL="unknown"
+    if [[ -r "/sys/block/$NAME/device/model" ]]; then
+        MODEL="$(tr -s ' ' <"/sys/block/$NAME/device/model" | sed 's/^ *//;s/ *$//')"
+        [[ -n "$MODEL" ]] || MODEL="unknown"
+    fi
+    SIZE_BYTES=$(( $(cat "/sys/block/$NAME/size") * 512 ))
+    SIZE_H="$(numfmt --to=iec-i --suffix=B "$SIZE_BYTES")"
+
+    local min_bytes=$((64 * 1024 * 1024))
+    (( SIZE_BYTES >= min_bytes )) || die "$DEV is too small for a FAT32 partition (need >= 64 MiB)"
+    return 0
+}
+
+check_usb_tools() {
+    local tool
+    for tool in sfdisk mkfs.vfat mmd mcopy numfmt; do
+        command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool (install mtools/dosfstools/util-linux/coreutils)"
+    done
+}
+
+check_usb_payload() {
+    [[ -f "$SHELL_EFI" ]] || die "payload file missing: $SHELL_EFI"
+    [[ -f "$STARTUP_NSH" ]] || die "payload file missing: $STARTUP_NSH"
+}
+
+# Validate an explicit USB device argument before the ESP is touched, so a
+# bad target (non-USB disk, mounted disk, root disk, too small) is refused
+# before anything is written anywhere.
+if [[ -n "$USB_DEV_ARG" && $SKIP_USB -eq 0 ]]; then
+    check_usb_tools
+    check_usb_payload
+    check_usb_disk "$USB_DEV_ARG"
+fi
 
 # --- ESP step ----------------------------------------------------------------
 TEMP_MOUNT=""
@@ -229,25 +407,57 @@ find_mounted_esp() {
     return 1
 }
 
+# True when the whole-disk name is a non-removable internal disk (not a USB
+# stick, not a loop/virtual device).
+is_internal_disk() {
+    local name="$1" rm tran
+    [[ -n "$name" && -e "/sys/block/$name" ]] || return 1
+    [[ -e "/sys/block/$name/device" ]] || return 1
+    rm="$(lsblk -dnro RM "/dev/$name" 2>/dev/null | tr -d '[:space:]' || true)"
+    tran="$(lsblk -dnro TRAN "/dev/$name" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ "$rm" == "0" ]] || return 1
+    [[ "$tran" != "usb" ]] || return 1
+    return 0
+}
+
+# Print the device path of the single ESP/vfat partition found on
+# non-removable internal disks. Prints an explanation to stderr and returns 1
+# when zero or several candidates exist, so a plugged-in USB stick can never
+# be picked by accident.
 find_esp_partition() {
-    local line name ptype
-    # Prefer partitions with the EFI System Partition type GUID.
+    local line name ptype fstype pk
+    local esp=() vfat=()
     while IFS= read -r line; do
-        name="$(sed -n 's/.*NAME="\([^"]*\)".*/\1/p' <<<"$line")"
+        name="$(sed -n 's/^NAME="\([^"]*\)".*/\1/p' <<<"$line")"
         ptype="$(sed -n 's/.*PARTTYPE="\([^"]*\)".*/\1/p' <<<"$line")"
-        if [[ -n "$name" && "${ptype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]]; then
-            echo "$name"
-            return 0
+        fstype="$(sed -n 's/.*FSTYPE="\([^"]*\)".*/\1/p' <<<"$line")"
+        pk="$(sed -n 's/.*PKNAME="\([^"]*\)".*/\1/p' <<<"$line")"
+        [[ -n "$name" && -n "$pk" ]] || continue
+        is_internal_disk "$pk" || continue
+        if [[ "${ptype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]]; then
+            esp+=("/dev/$name")
+        elif [[ "$fstype" == "vfat" ]]; then
+            vfat+=("/dev/$name")
         fi
-    done < <(lsblk -Prno NAME,PARTTYPE 2>/dev/null || true)
-    # Fallback: first vfat partition.
-    local dev
-    while IFS= read -r dev; do
-        if [[ -n "$dev" ]]; then
-            echo "$dev"
-            return 0
-        fi
-    done < <(blkid -t TYPE=vfat -o device 2>/dev/null || true)
+    done < <(lsblk -Pno NAME,PARTTYPE,FSTYPE,PKNAME 2>/dev/null || true)
+
+    if [[ ${#esp[@]} -eq 1 ]]; then
+        echo "${esp[0]}"
+        return 0
+    fi
+    if [[ ${#esp[@]} -gt 1 ]]; then
+        echo "ERROR: found several EFI System Partitions on internal disks (${esp[*]}); pass the right one explicitly with --esp /dev/..." >&2
+        return 1
+    fi
+    if [[ ${#vfat[@]} -eq 1 ]]; then
+        echo "${vfat[0]}"
+        return 0
+    fi
+    if [[ ${#vfat[@]} -gt 1 ]]; then
+        echo "ERROR: found several vfat partitions on internal disks (${vfat[*]}); pass the right one explicitly with --esp /dev/..." >&2
+        return 1
+    fi
+    echo "ERROR: could not locate an EFI System Partition on a non-removable internal disk; pass it explicitly with --esp /dev/nvme0n1p1" >&2
     return 1
 }
 
@@ -280,8 +490,10 @@ if [[ -n "$ESP_ARG" ]]; then
 else
     ESP_MOUNT="$(find_mounted_esp || true)"
     if [[ -z "$ESP_MOUNT" ]]; then
-        ESP_DEV="$(find_esp_partition || true)"
-        [[ -n "$ESP_DEV" ]] || die "could not locate an EFI System Partition; pass one explicitly with --esp /dev/nvme0n1p1"
+        ESP_DEV=""
+        if ! ESP_DEV="$(find_esp_partition)"; then
+            exit 1
+        fi
         mount_esp_device "$ESP_DEV"
     fi
 fi
@@ -344,7 +556,11 @@ Removed SREP from the ESP mounted at $ESP_MOUNT:
   EFI/SREP/
   SREP_Config.cfg
 Remaining manual step - remove the registered driver entry (the OS cannot
-modify UEFI boot variables). The setup stick is still needed for this:
+modify UEFI boot variables).
+EOF
+            if [[ $SKIP_USB -eq 0 ]]; then
+                cat <<'EOF'
+The setup stick is still needed for this:
   1. Boot the setup stick and hold ESC at the "skip startup.nsh" prompt to get
      an interactive UEFI Shell.
   2. Run:
@@ -353,6 +569,19 @@ modify UEFI boot variables). The setup stick is still needed for this:
      (bcfg driver dump must no longer list SREP-Patch)
   3. Type exit, remove the stick and reboot.
 EOF
+            else
+                cat <<'EOF'
+No setup stick is being built (--skip-usb). When you have a UEFI Shell
+(normally booted from the SREP setup stick):
+  1. Boot the setup stick and hold ESC at the "skip startup.nsh" prompt to get
+     an interactive UEFI Shell.
+  2. Run:
+       bcfg driver rm 0
+       bcfg driver dump
+     (bcfg driver dump must no longer list SREP-Patch)
+  3. Type exit, remove the stick and reboot.
+EOF
+            fi
             ESP_STATE="removed"
             ;;
         reinstall)
@@ -377,63 +606,6 @@ EOF
 fi
 
 # --- USB step ----------------------------------------------------------------
-disk_of() {
-    local n="$1"
-    if [[ -e "/sys/class/block/$n/partition" ]]; then
-        basename "$(realpath "/sys/class/block/$n/..")"
-    else
-        echo "$n"
-    fi
-}
-
-# Resolve a (possibly partition) device argument to the whole disk, run the
-# safety refusals (whole disk, not mounted, not the running system disk) and
-# fill DEV / NAME / MODEL / SIZE_BYTES / SIZE_H.
-check_usb_disk() {
-    local target="$1"
-    [[ -b "$target" ]] || die "block device not found: $target"
-    DEV="$(realpath "$target")"
-    NAME="$(basename "$DEV")"
-    # If a partition was given (e.g. /dev/sdb1, /dev/nvme0n1p1), use its parent disk.
-    if [[ -e "/sys/class/block/$NAME/partition" ]]; then
-        NAME="$(basename "$(realpath "/sys/class/block/$NAME/..")")"
-        DEV="/dev/$NAME"
-    fi
-    [[ -d "/sys/block/$NAME" ]] || die "$target is not a whole-disk block device"
-
-    # Refuse if the disk or any of its partitions is mounted.
-    local src n mounted_src=""
-    while read -r src _; do
-        n="${src#/dev/}"
-        [[ "$n" == "$src" ]] && continue
-        [[ -e "/sys/class/block/$n" ]] || continue
-        if [[ "$(disk_of "$n")" == "$NAME" ]]; then
-            mounted_src="$src"
-            break
-        fi
-    done < /proc/mounts
-    [[ -z "$mounted_src" ]] || die "$DEV is mounted ($mounted_src). Unmount all partitions first."
-
-    # Refuse if the root filesystem lives on this disk.
-    local root_src root_dev root_disk
-    root_src="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
-    root_src="${root_src%%[*}"   # strip btrfs subvolume suffix, e.g. /dev/sda2[/@]
-    root_dev="$(realpath -e "$root_src" 2>/dev/null || true)"
-    if [[ -n "$root_dev" && -e "/sys/class/block/$(basename "$root_dev")" ]]; then
-        root_disk="$(disk_of "$(basename "$root_dev")")"
-        [[ "$root_disk" != "$NAME" ]] || die "$DEV hosts the root filesystem ($root_src). Refusing to wipe the running system disk."
-    fi
-
-    MODEL="unknown"
-    if [[ -r "/sys/block/$NAME/device/model" ]]; then
-        MODEL="$(tr -s ' ' <"/sys/block/$NAME/device/model" | sed 's/^ *//;s/ *$//')"
-        [[ -n "$MODEL" ]] || MODEL="unknown"
-    fi
-    SIZE_BYTES=$(( $(cat "/sys/block/$NAME/size") * 512 ))
-    SIZE_H="$(numfmt --to=iec-i --suffix=B "$SIZE_BYTES")"
-    return 0
-}
-
 # One "name<TAB>size<TAB>model" line per removable USB disk.
 list_usb_disks() {
     lsblk -J -d -o NAME,SIZE,MODEL,TRAN,RM 2>/dev/null | python3 -c '
@@ -458,7 +630,7 @@ for d in data.get("blockdevices", []):
 }
 
 usb_step() {
-    local disks=() i n s m sel confirm min_bytes part
+    local disks=() i n s m sel confirm part
     USB_DEV=""
     if [[ -n "$USB_DEV_ARG" ]]; then
         USB_DEV="$USB_DEV_ARG"
@@ -482,6 +654,9 @@ usb_step() {
         USB_DEV="/dev/$n"
     fi
 
+    # All tool, payload and size checks run before the destructive prompt.
+    check_usb_tools
+    check_usb_payload
     check_usb_disk "$USB_DEV"
 
     echo "Target device : $DEV"
@@ -492,20 +667,11 @@ WARNING: $DEV ($MODEL, $SIZE_H) will be COMPLETELY FORMATTED.
 All data on it will be destroyed and is NOT recoverable.
 EOF
     confirm=""
-    IFS= read -r -p "Format $DEV? type yes/y to continue: " confirm || true
+    IFS= read -r -p "Format $DEV? type yes/y to continue: " confirm || confirm=""
     case "${confirm,,}" in
         yes|y) ;;
         *) die "aborted - nothing was written to $DEV" ;;
     esac
-
-    [[ -f "$SHELL_EFI" ]] || die "payload file missing: $SHELL_EFI"
-    [[ -f "$STARTUP_NSH" ]] || die "payload file missing: $STARTUP_NSH"
-    for tool in sfdisk mkfs.vfat mmd mcopy; do
-        command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool (install mtools/dosfstools/util-linux)"
-    done
-
-    min_bytes=$((64 * 1024 * 1024))
-    (( SIZE_BYTES >= min_bytes )) || die "$DEV is too small for a FAT32 partition (need >= 64 MiB)"
 
     echo "Partitioning $DEV (MBR, single FAT32 partition)..." >&2
     sfdisk --wipe always --wipe-partitions always "$DEV" >/dev/null <<'SFDISK'

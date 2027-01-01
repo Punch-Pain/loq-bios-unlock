@@ -418,7 +418,15 @@ def parse_setuputility(pe32: bytes) -> IfrData:
         )
         formsets.append(fs)
         guid_title[fs.guid_hex] = title
-        by_title.setdefault(title, fs)
+        if title in by_title:
+            # Keep the first (existing behaviour) but say so loudly: the
+            # caller resolves titles like "Advanced"/"Power" by name, so a
+            # duplicate title makes the pick ambiguous.
+            print(f"warning: duplicate form-set title {title!r}: keeping "
+                  f"{by_title[title].guid_hex}, ignoring {fs.guid_hex}",
+                  file=sys.stderr)
+        else:
+            by_title[title] = fs
 
     return IfrData(formsets=formsets, guid_title=guid_title, by_title=by_title)
 
@@ -480,7 +488,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: no such file or directory: {target}", file=sys.stderr)
         return 2
 
-    pe = pe_path.read_bytes()
+    try:
+        pe = pe_path.read_bytes()
+    except OSError as exc:
+        print(f"error: cannot read {pe_path}: {exc.strerror or exc}",
+              file=sys.stderr)
+        return 2
     data = parse_setuputility(pe)
 
     print(f"SetupUtility PE32 : {pe_path} ({len(pe)} bytes)")
@@ -501,9 +514,16 @@ def main(argv: list[str] | None = None) -> int:
                       file=sys.stderr)
                 return 1
             doc["formsets"][title] = fs.to_dict()
-        Path(args.json).write_text(
-            json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8")
+        out_path = Path(args.json)
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(
+                json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8")
+        except OSError as exc:
+            print(f"error: cannot write to {out_path}: "
+                  f"{exc.strerror or exc}", file=sys.stderr)
+            return 2
         print(f"\nwrote {args.json} "
               f"({', '.join(f'{t}: {data.find(t).setting_count()} settings' for t in titles)})")
     return 0

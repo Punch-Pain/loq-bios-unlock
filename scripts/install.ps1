@@ -1,5 +1,4 @@
 #Requires -Version 5.1
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Install SREP on the internal ESP and build the SREP setup USB stick (Windows).
@@ -35,10 +34,34 @@ function Fail {
     exit 1
 }
 
+# Read-Host throws when console input is redirected (pipe/file/service). Turn
+# that into a plain-language failure instead of a raw stack trace.
+function Read-Answer {
+    param([string]$Prompt)
+    try {
+        return (Read-Host $Prompt)
+    }
+    catch {
+        Fail "Cannot prompt for input ($($_.Exception.Message)). Run this script interactively in a console window, or use the non-interactive parameters (-EspDrive, -UsbDrive, -SkipUsb)."
+    }
+}
+
 function Get-MachineInfo {
-    $cs   = Get-CimInstance -ClassName Win32_ComputerSystem
-    $bb   = Get-CimInstance -ClassName Win32_BaseBoard
-    $bios = Get-CimInstance -ClassName Win32_BIOS
+    try {
+        $cs   = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+        $bb   = Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction Stop
+        $bios = Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop
+    }
+    catch {
+        Fail "Could not read SMBIOS/hardware information through Windows CIM ($($_.Exception.Message)). Run this script on the physical PC in a normal Windows PowerShell console."
+    }
+    if ($null -eq $cs -or $null -eq $bb -or $null -eq $bios) {
+        Fail 'SMBIOS data unavailable: Windows CIM returned no computer/BIOS information, so this machine cannot be identified. Run this script on the physical PC (not in a VM or container).'
+    }
+    $biosVersion = "$($bios.SMBIOSBIOSVersion)".Trim()
+    if (-not $biosVersion) {
+        Fail 'SMBIOS data unavailable: Windows returned no BIOS version (Win32_BIOS.SMBIOSBIOSVersion is empty), so no config can be chosen. Run this script on the physical PC (not in a VM or container).'
+    }
     $candidates = @(
         "$($bb.Product)",
         "$($cs.Model)",
@@ -48,56 +71,120 @@ function Get-MachineInfo {
         Vendor     = "$($cs.Manufacturer)".Trim()
         Model      = "$($bb.Product)".Trim()       # MTM / machine type
         Family     = "$($cs.Model)".Trim()         # marketing name
-        Bios       = "$($bios.SMBIOSBIOSVersion)".Trim()
+        Bios       = $biosVersion
         Candidates = @($candidates)
     }
 }
 
-# Catalog match rule (same as scripts/install.sh): bios_version starts with
-# bios_prefix AND (mtm matches OR family matches); an entry with neither mtm
-# nor family matches on bios_prefix alone.
-function Get-CatalogMatch {
-    param([object]$Machine, [string]$CatalogPath)
-    if (-not (Test-Path -LiteralPath $CatalogPath -PathType Leaf)) { return $null }
+# --- configs\catalog.json ----------------------------------------------------
+# Catalog match rule (coordinated with scripts/install.sh):
+#   - entry with mtm or family: BIOS version starts with bios_prefix AND
+#     (mtm matches OR family matches)
+#   - entry without mtm and without family: the BIOS version must equal the
+#     entry's bios_version exactly; if that field is absent the entry never
+#     matches.
+# The catalog is validated strictly so a broken file is reported as such
+# instead of crashing under Set-StrictMode.
+
+function Get-EntryText {
+    param([object]$Entry, [string]$Name)
+    $prop = $Entry.PSObject.Properties[$Name]
+    if ($null -eq $prop -or $null -eq $prop.Value) { return '' }
+    return "$($prop.Value)".Trim()
+}
+
+function Read-Catalog {
+    param([string]$CatalogPath)
+    $invalid = 'configs\catalog.json is missing or invalid'
+    if (-not (Test-Path -LiteralPath $CatalogPath -PathType Leaf)) {
+        Fail "$invalid (file not found: $CatalogPath)"
+    }
+    $raw = $null
+    $catalog = $null
     try {
-        $catalog = Get-Content -LiteralPath $CatalogPath -Raw | ConvertFrom-Json
+        $raw = Get-Content -LiteralPath $CatalogPath -Raw -ErrorAction Stop
+        if ($null -ne $raw) {
+            $catalog = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        }
     }
     catch {
-        return $null
+        Fail "$invalid (cannot read or parse the JSON: $($_.Exception.Message))"
     }
-    if ($null -eq $catalog) { return $null }
-    if ($catalog.PSObject.Properties.Name -notcontains 'devices') { return $null }
-    $bios = $Machine.Bios.ToUpperInvariant()
+    if ($null -eq $raw -or [string]::IsNullOrWhiteSpace($raw)) {
+        Fail "$invalid (the file is empty)"
+    }
+    if ($raw.Trim()[0] -ne '{') {
+        # Catches array/scalar roots even where ConvertFrom-Json unrolls a
+        # single-element top-level array into an object
+        Fail "$invalid (the top level must be a JSON object with a 'devices' array)"
+    }
+    if ($null -eq $catalog -or $catalog -isnot [System.Management.Automation.PSCustomObject]) {
+        Fail "$invalid (the top level must be a JSON object with a 'devices' array)"
+    }
+    $devicesProp = $catalog.PSObject.Properties['devices']
+    if ($null -eq $devicesProp -or $null -eq $devicesProp.Value) {
+        Fail "$invalid ('devices' array is missing)"
+    }
+    $devices = $devicesProp.Value
+    if ($devices -is [System.Management.Automation.PSCustomObject]) {
+        # Windows PowerShell 5.1 unrolls single-element JSON arrays to a scalar
+        $devices = @($devices)
+    }
+    elseif ($devices -isnot [System.Array]) {
+        Fail "$invalid ('devices' must be an array)"
+    }
+    $devices = @($devices)
+    $allowed = @('config', 'device', 'vendor', 'mtm', 'family', 'bios_prefix', 'bios_version')
+    $entries = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $devices.Count; $i++) {
+        $entry = $devices[$i]
+        if ($null -eq $entry -or $entry -isnot [System.Management.Automation.PSCustomObject]) {
+            Fail "$invalid (devices[$i] is not a JSON object)"
+        }
+        foreach ($name in $allowed) {
+            $prop = $entry.PSObject.Properties[$name]
+            if ($null -eq $prop) { continue }
+            if ($prop.Value -isnot [string]) {
+                Fail "$invalid (devices[$i].$name must be a string)"
+            }
+        }
+        if (-not (Get-EntryText -Entry $entry -Name 'config')) {
+            Fail "$invalid (devices[$i] has no 'config' string)"
+        }
+        [void]$entries.Add($entry)
+    }
+    return $entries.ToArray()
+}
+
+function Get-CatalogMatch {
+    param([object]$Machine, [string]$CatalogPath)
+    $entries = @(Read-Catalog -CatalogPath $CatalogPath)
+    $bios = "$($Machine.Bios)".Trim().ToUpperInvariant()
     if (-not $bios) { return $null }
     $candidates = @()
     foreach ($c in @($Machine.Candidates)) {
         if ($c) { $candidates += "$c".Trim().ToLowerInvariant() }
     }
-    foreach ($entry in @($catalog.devices)) {
-        $names = $entry.PSObject.Properties.Name
-        $prefix = ''
-        if ($names -contains 'bios_prefix' -and $entry.bios_prefix) {
-            $prefix = "$($entry.bios_prefix)".Trim().ToUpperInvariant()
-        }
-        if (-not $prefix) { continue }
-        if (-not $bios.StartsWith($prefix)) { continue }
-        $eMtm = ''
-        if ($names -contains 'mtm' -and $entry.mtm) { $eMtm = "$($entry.mtm)".Trim().ToLowerInvariant() }
-        $eFamily = ''
-        if ($names -contains 'family' -and $entry.family) { $eFamily = "$($entry.family)".Trim().ToLowerInvariant() }
-        if (-not $eMtm -and -not $eFamily) {
-            $matched = $true
+    foreach ($entry in $entries) {
+        $eMtm    = (Get-EntryText -Entry $entry -Name 'mtm').ToLowerInvariant()
+        $eFamily = (Get-EntryText -Entry $entry -Name 'family').ToLowerInvariant()
+        if ($eMtm -or $eFamily) {
+            $prefix = (Get-EntryText -Entry $entry -Name 'bios_prefix').ToUpperInvariant()
+            if (-not $prefix) { continue }
+            if (-not $bios.StartsWith($prefix)) { continue }
+            $matched = (($eMtm -ne '') -and ($candidates -contains $eMtm)) -or
+                       (($eFamily -ne '') -and ($candidates -contains $eFamily))
+            if (-not $matched) { continue }
         }
         else {
-            $matched = (($eMtm -and ($candidates -contains $eMtm)) -or
-                        ($eFamily -and ($candidates -contains $eFamily)))
+            $exact = (Get-EntryText -Entry $entry -Name 'bios_version').ToUpperInvariant()
+            if (-not $exact) { continue }
+            if ($bios -ne $exact) { continue }
         }
-        if (-not $matched) { continue }
-        $config = ''
-        if ($names -contains 'config' -and $entry.config) { $config = "$($entry.config)".Trim() }
+        $config = Get-EntryText -Entry $entry -Name 'config'
         if (-not $config) { continue }
-        $device = $config
-        if ($names -contains 'device' -and $entry.device) { $device = "$($entry.device)".Trim() }
+        $device = Get-EntryText -Entry $entry -Name 'device'
+        if (-not $device) { $device = $config }
         return [pscustomobject]@{ Config = $config; Device = $device }
     }
     return $null
@@ -107,9 +194,9 @@ function Show-Unsupported {
     Write-Host 'No config exists for this machine yet. To add support:'
     Write-Host '  1. Download your model''s BIOS update from your vendor''s support site'
     Write-Host '     (Lenovo: https://pcsupport.lenovo.com)'
-    Write-Host '  2. python3 scripts/gen_config.py --bios <downloaded .exe>'
-    Write-Host '     (discovers the form-set patterns and writes configs/<device>.cfg'
-    Write-Host '     plus a catalog entry)'
+    Write-Host '  2. py -3 scripts\gen_config.py --bios <downloaded .exe>'
+    Write-Host '     (or "python3 scripts/gen_config.py" on Linux/macOS; it discovers the'
+    Write-Host '     form-set patterns and writes configs/<device>.cfg plus a catalog entry)'
     Write-Host '  3. Run this script again.'
 }
 
@@ -136,23 +223,59 @@ if ($null -eq $match) {
 $cfgPath = Join-Path (Join-Path $repoRoot 'configs') $match.Config
 Write-Host "  Config : configs\$($match.Config)  ($($match.Device))"
 if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
-    Fail "configs\catalog.json selects $($match.Config) for this machine, but configs\$($match.Config) is missing. Regenerate it with: python3 scripts/gen_config.py --bios <BIOS .exe>"
+    Fail "configs\catalog.json selects $($match.Config) for this machine, but configs\$($match.Config) is missing. Regenerate it with: py -3 scripts\gen_config.py --bios <BIOS .exe>"
 }
 if ($Check) {
     Write-Host "SUPPORTED: this machine matches configs\$($match.Config)."
     exit 0
 }
 
+# --- Prerequisite checks (only needed once something is about to be written)
+foreach ($storageCmd in @('Get-Disk', 'Get-Partition', 'Get-Volume')) {
+    if (-not (Get-Command -Name $storageCmd -ErrorAction SilentlyContinue)) {
+        Fail 'this script needs Windows 8 or newer (the Storage PowerShell module with Get-Disk, Get-Partition and Get-Volume is not available).'
+    }
+}
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Fail 'The ESP step needs an elevated PowerShell (Run as Administrator). Re-run from an elevated prompt, or use -Check for diagnostics (it writes nothing).'
+}
+
 # --- ESP step ----------------------------------------------------------------
 if (-not (Test-Path -LiteralPath $srcSrepEfi -PathType Leaf)) {
     Fail "Payload file missing: $srcSrepEfi"
 }
+
+function Get-FreeDriveLetters {
+    $used = @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue |
+              ForEach-Object { "$($_.Name)".ToUpperInvariant() })
+    $free = @()
+    foreach ($c in @('S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+                     'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+                     'N', 'O', 'P', 'Q', 'R')) {
+        if ($used -contains $c) { continue }
+        if (Test-Path -LiteralPath "${c}:\") { continue }
+        $free += $c
+    }
+    return $free
+}
+
 $letter = $EspDrive.TrimEnd(':').ToUpperInvariant()
 if ($letter -notmatch '^[A-Z]$') {
     Fail "Invalid drive letter '$EspDrive'. Use a single letter A-Z."
 }
-if (Test-Path -LiteralPath "${letter}:\") {
-    Fail "Drive letter ${letter}: is already in use. Pass a free one with -EspDrive."
+$freeLetterList = @(Get-FreeDriveLetters)
+if ($freeLetterList.Count -eq 0) {
+    Fail 'No free drive letter is available for mounting the EFI System Partition. Unmap a drive letter (net use /delete, subst /d, ...) and re-run.'
+}
+if ($freeLetterList -notcontains $letter) {
+    if ($PSBoundParameters.ContainsKey('EspDrive')) {
+        Fail "Drive letter ${letter}: is already in use. Pass a free one with -EspDrive. Free letters: $($freeLetterList -join ', ')."
+    }
+    $pick = $freeLetterList[0]
+    Write-Host "Drive letter ${letter}: is already in use; using ${pick}: for the ESP instead."
+    $letter = $pick
 }
 
 $mountPoint  = "${letter}:"
@@ -162,7 +285,7 @@ $verifyFailures = @()
 Write-Host "Mounting EFI System Partition on $mountPoint ..."
 & mountvol.exe $mountPoint /s | Out-Null
 if ($LASTEXITCODE -ne 0) {
-    Fail "mountvol $mountPoint /s failed (exit code $LASTEXITCODE)."
+    Fail "Could not mount the EFI System Partition with 'mountvol $mountPoint /s' (exit code $LASTEXITCODE). Make sure this is an elevated PowerShell (Run as Administrator) and that BitLocker/device encryption is not blocking the ESP, then re-run."
 }
 try {
     $rootDir    = "${letter}:\"
@@ -173,7 +296,7 @@ try {
 
     if (Test-Path -LiteralPath $targetEfi -PathType Leaf) {
         Write-Host "SREP is already installed on ${letter}:\"
-        $choice = Read-Host 'Choose [k]eep, [r]einstall or [d]elete (remove) [default: keep]'
+        $choice = Read-Answer 'Choose [k]eep, [r]einstall or [d]elete (remove) [default: keep]'
         if ($null -eq $choice) { $choice = '' }
         $action = ''
         switch ($choice.Trim().ToLowerInvariant()) {
@@ -242,7 +365,15 @@ try {
     }
 }
 finally {
-    & mountvol.exe $mountPoint /d | Out-Null
+    try {
+        & mountvol.exe $mountPoint /d | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "mountvol $mountPoint /d failed (exit code $LASTEXITCODE); ${letter}: may still be mounted. Dismount it manually with: mountvol ${letter}: /d"
+        }
+    }
+    catch {
+        Write-Warning "Failed to dismount ${letter}: ($($_.Exception.Message)); the ESP may still be mounted. Dismount it manually with: mountvol ${letter}: /d"
+    }
 }
 
 if ($espState -eq 'kept') {
@@ -321,7 +452,7 @@ function Invoke-UsbStep {
             $fsText = if ($row.FileSystem) { $row.FileSystem } else { 'no volume' }
             Write-Host "  $($i + 1)) $letterText  $($row.SizeGB) GB  $($row.Name)  [$fsText]"
         }
-        $selection = Read-Host "Select the USB stick [1-$($rows.Count)]"
+        $selection = Read-Answer "Select the USB stick [1-$($rows.Count)]"
         $index = 0
         if ($null -eq $selection -or -not [int]::TryParse($selection.Trim(), [ref]$index)) {
             Fail "invalid selection: $selection"
@@ -341,9 +472,8 @@ function Invoke-UsbStep {
     if ($null -eq $volume) {
         Fail "No volume found on drive letter ${usbLetter}:"
     }
-    if ($volume.DriveType -ne 'Removable') {
-        Fail "Volume ${usbLetter}: is not removable (DriveType: $($volume.DriveType)). Refusing."
-    }
+    # USB sticks and USB SSDs can report DriveType 'Fixed', so the disk bus
+    # type (checked below) is authoritative, not the volume DriveType.
     if ($volume.FileSystem -ne 'FAT32') {
         Fail "Volume ${usbLetter}: is $($volume.FileSystem), not FAT32. Format it as FAT32 first (this script does not format the stick)."
     }
@@ -366,7 +496,7 @@ function Invoke-UsbStep {
     Write-Host "WARNING: ${usbLetter}: ($($disk.FriendlyName), $sizeGb GB) setup files will be REPLACED."
     Write-Host 'EFI\Boot\BOOTX64.efi and startup.nsh on it are overwritten (the stick is not formatted).'
     Write-Host 'The previous contents of those files are NOT recoverable.'
-    $answer = Read-Host "Replace the files on ${usbLetter}:? type yes/y to continue"
+    $answer = Read-Answer "Replace the files on ${usbLetter}:? type yes/y to continue"
     if ($null -eq $answer) { $answer = '' }
     if ($answer.Trim().ToLowerInvariant() -notin @('yes', 'y')) {
         Fail "aborted - nothing was written to ${usbLetter}:"

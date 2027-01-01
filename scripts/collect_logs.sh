@@ -11,11 +11,14 @@ die() {
 
 usage() {
     cat <<EOF
-Usage: sudo $0 <usb-device|mountpoint>
-       sudo $0 --esp
+Usage: $0 <usb-device|mountpoint>
+       $0 --esp
 
   <usb-device>    /dev/sdX (partition 1 is used), /dev/sdX1, or a mountpoint
   --esp           auto-detect the internal EFI System Partition
+
+Root is only needed when the script has to mount a device; an already-mounted
+readable file system can be given as a mountpoint without root.
 EOF
 }
 
@@ -69,8 +72,6 @@ else
     TARGET="$1"
 fi
 
-[[ $EUID -eq 0 ]] || die "must be run as root: sudo $0"
-
 # --- Locate the ESP (same logic as scripts/install.sh (ESP step)) -------------------
 
 find_mounted_esp() {
@@ -86,25 +87,57 @@ find_mounted_esp() {
     return 1
 }
 
+# True when the whole-disk name is a non-removable internal disk (not a USB
+# stick, not a loop/virtual device).
+is_internal_disk() {
+    local name="$1" rm tran
+    [[ -n "$name" && -e "/sys/block/$name" ]] || return 1
+    [[ -e "/sys/block/$name/device" ]] || return 1
+    rm="$(lsblk -dnro RM "/dev/$name" 2>/dev/null | tr -d '[:space:]' || true)"
+    tran="$(lsblk -dnro TRAN "/dev/$name" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ "$rm" == "0" ]] || return 1
+    [[ "$tran" != "usb" ]] || return 1
+    return 0
+}
+
+# Print the device path of the single ESP/vfat partition found on
+# non-removable internal disks. Prints an explanation to stderr and returns 1
+# when zero or several candidates exist, so a plugged-in USB stick can never
+# be picked by accident.
 find_esp_partition() {
-    local line name ptype
-    # Prefer partitions with the EFI System Partition type GUID.
+    local line name ptype fstype pk
+    local esp=() vfat=()
     while IFS= read -r line; do
-        name="$(sed -n 's/.*NAME="\([^"]*\)".*/\1/p' <<<"$line")"
+        name="$(sed -n 's/^NAME="\([^"]*\)".*/\1/p' <<<"$line")"
         ptype="$(sed -n 's/.*PARTTYPE="\([^"]*\)".*/\1/p' <<<"$line")"
-        if [[ -n "$name" && "${ptype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]]; then
-            echo "$name"
-            return 0
+        fstype="$(sed -n 's/.*FSTYPE="\([^"]*\)".*/\1/p' <<<"$line")"
+        pk="$(sed -n 's/.*PKNAME="\([^"]*\)".*/\1/p' <<<"$line")"
+        [[ -n "$name" && -n "$pk" ]] || continue
+        is_internal_disk "$pk" || continue
+        if [[ "${ptype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]]; then
+            esp+=("/dev/$name")
+        elif [[ "$fstype" == "vfat" ]]; then
+            vfat+=("/dev/$name")
         fi
-    done < <(lsblk -Prno NAME,PARTTYPE 2>/dev/null || true)
-    # Fallback: first vfat partition.
-    local dev
-    while IFS= read -r dev; do
-        if [[ -n "$dev" ]]; then
-            echo "$dev"
-            return 0
-        fi
-    done < <(blkid -t TYPE=vfat -o device 2>/dev/null || true)
+    done < <(lsblk -Pno NAME,PARTTYPE,FSTYPE,PKNAME 2>/dev/null || true)
+
+    if [[ ${#esp[@]} -eq 1 ]]; then
+        echo "${esp[0]}"
+        return 0
+    fi
+    if [[ ${#esp[@]} -gt 1 ]]; then
+        echo "ERROR: found several EFI System Partitions on internal disks (${esp[*]}); pass the right one explicitly, e.g. sudo scripts/collect_logs.sh /dev/nvme0n1p1" >&2
+        return 1
+    fi
+    if [[ ${#vfat[@]} -eq 1 ]]; then
+        echo "${vfat[0]}"
+        return 0
+    fi
+    if [[ ${#vfat[@]} -gt 1 ]]; then
+        echo "ERROR: found several vfat partitions on internal disks (${vfat[*]}); pass the right one explicitly, e.g. sudo scripts/collect_logs.sh /dev/nvme0n1p1" >&2
+        return 1
+    fi
+    echo "ERROR: could not locate an EFI System Partition on a non-removable internal disk; pass it explicitly, e.g. sudo scripts/collect_logs.sh /dev/nvme0n1p1" >&2
     return 1
 }
 
@@ -118,6 +151,7 @@ mount_device() {
         ROOT_MNT="$existing"
         return 0
     fi
+    [[ $EUID -eq 0 ]] || die "must be run as root to mount $dev; mount it yourself and pass the mount point, or run: sudo $0 $dev"
     fstype="$(blkid -o value -s TYPE "$dev" 2>/dev/null || true)"
     [[ "$fstype" == "vfat" ]] || die "$dev is not a vfat filesystem (detected: ${fstype:-unknown})"
     TEMP_MOUNT="$(mktemp -d /tmp/srep-logs.XXXXXX)"
@@ -130,8 +164,10 @@ ROOT_MNT=""
 if [[ "$MODE" == "esp" ]]; then
     ROOT_MNT="$(find_mounted_esp || true)"
     if [[ -z "$ROOT_MNT" ]]; then
-        ESP_DEV="$(find_esp_partition || true)"
-        [[ -n "$ESP_DEV" ]] || die "could not locate an EFI System Partition; pass one explicitly, e.g. sudo $0 /dev/nvme0n1p1"
+        ESP_DEV=""
+        if ! ESP_DEV="$(find_esp_partition)"; then
+            exit 1
+        fi
         mount_device "$ESP_DEV"
     fi
 elif [[ -d "$TARGET" ]]; then

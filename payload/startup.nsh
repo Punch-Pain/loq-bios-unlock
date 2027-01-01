@@ -88,7 +88,7 @@ if %ADDED% == TRUE then
   echo       now be visible on every boot.
 else
   echo  FAILED, SREP is not installed on this computer's EFI
-  echo  partition yet. Run the install_esp script from Linux or
+  echo  partition yet. Run the install script from Linux or
   echo  Windows first, then boot this stick again.
   if exist fs0:\startup.nsh then
     date > fs0:\SREP_setup.log

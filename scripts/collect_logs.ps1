@@ -54,12 +54,19 @@ function Convert-LogToUtf8 {
         }
     }
     if (-not $looksUtf16) { return }
+    # Write the converted text to a temp file first and only replace the
+    # collected copy once that succeeded, so a failure never truncates it.
+    $tmp = "$Path.utf8.tmp"
     try {
         $text = [IO.File]::ReadAllText($Path, [Text.Encoding]::Unicode)
         $utf8 = New-Object System.Text.UTF8Encoding($false)
-        [IO.File]::WriteAllText($Path, $text, $utf8)
+        [IO.File]::WriteAllText($tmp, $text, $utf8)
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
     }
     catch {
+        if (Test-Path -LiteralPath $tmp) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
         Write-Warning "Could not convert $(Split-Path -Leaf $Path) from UTF-16LE to UTF-8; keeping original."
     }
 }
@@ -71,7 +78,7 @@ if ($Esp) {
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
         [Security.Principal.WindowsBuiltInRole]::Administrator)
     if (-not $admin) {
-        Fail "-Esp needs an elevated PowerShell (Run as Administrator) to mount the EFI System Partition."
+        Fail "-Esp needs an elevated PowerShell: mountvol /s can only mount the EFI System Partition from an Administrator prompt. Right-click PowerShell and choose 'Run as Administrator', or use -UsbDrive <letter> for a USB stick."
     }
     $letter = $DriveLetter.TrimEnd(':').ToUpperInvariant()
     if ($letter -notmatch '^[A-Z]$') {
@@ -97,6 +104,36 @@ else {
     if (-not (Test-Path -LiteralPath $rootPath -PathType Container)) {
         Fail "Drive ${letter}: not found. Plug in the USB stick and pass its letter, e.g. -UsbDrive E."
     }
+    foreach ($storageCmd in @('Get-Disk', 'Get-Partition', 'Get-Volume')) {
+        if (-not (Get-Command -Name $storageCmd -ErrorAction SilentlyContinue)) {
+            Fail 'this script needs Windows 8 or newer (the Storage PowerShell module with Get-Disk, Get-Partition and Get-Volume is not available).'
+        }
+    }
+    $vol = Get-Volume -DriveLetter $letter -ErrorAction SilentlyContinue
+    if ($null -eq $vol) {
+        Fail "No volume found on drive letter ${letter}:. Pass the drive letter of the FAT32 USB stick, e.g. -UsbDrive E."
+    }
+    $part = Get-Partition -DriveLetter $letter -ErrorAction SilentlyContinue
+    if ($null -eq $part) {
+        Fail "No partition found for drive letter ${letter}:. Pass the drive letter of the FAT32 USB stick, e.g. -UsbDrive E."
+    }
+    $disk = Get-Disk -Number $part.DiskNumber -ErrorAction SilentlyContinue
+    if ($null -ne $disk) {
+        if ($disk.IsBoot -or $disk.IsSystem) {
+            Fail "Disk $($part.DiskNumber) is the boot/system disk. Refusing to read logs from ${letter}:."
+        }
+    }
+    # USB sticks and USB SSDs can report DriveType 'Fixed', so accept either a
+    # removable volume or a disk on a USB/SD/MMC bus.
+    $isRemovable = ("$($vol.DriveType)" -eq 'Removable')
+    $isUsbBus = ($null -ne $disk) -and (@('USB', 'SD', 'MMC') -contains "$($disk.BusType)")
+    if (-not ($isRemovable -or $isUsbBus)) {
+        $busText = if ($null -ne $disk) { "$($disk.BusType)" } else { 'unknown' }
+        Fail "Volume ${letter}: is not a removable/USB volume (DriveType: $($vol.DriveType), bus: $busText). Refusing. Pass the USB stick's drive letter, or use -Esp for the internal ESP."
+    }
+    if ("$($vol.FileSystem)" -ne 'FAT32') {
+        Fail "Volume ${letter}: is $($vol.FileSystem), not FAT32. Refusing. Pass the FAT32 USB stick's drive letter, or use -Esp for the internal ESP."
+    }
 }
 
 $collected = @()
@@ -116,7 +153,15 @@ try {
 }
 finally {
     if ($mountedEsp) {
-        try { & mountvol.exe "${letter}:" /d | Out-Null } catch { Write-Warning "Failed to dismount ${letter}:." }
+        try {
+            & mountvol.exe "${letter}:" /d | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "mountvol ${letter}: /d failed (exit code $LASTEXITCODE); the ESP may still be mounted on ${letter}:. Dismount it manually with: mountvol ${letter}: /d"
+            }
+        }
+        catch {
+            Write-Warning "Failed to dismount ${letter}: ($($_.Exception.Message)); the ESP may still be mounted. Dismount it manually with: mountvol ${letter}: /d"
+        }
     }
 }
 

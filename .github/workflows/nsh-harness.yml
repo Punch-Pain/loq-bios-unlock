@@ -8,12 +8,14 @@ on:
   push:
     paths:
       - payload/startup.nsh
+      - payload/EFI/Boot/BOOTX64.efi
       - payload/EFI/Boot/BOOTX64_SHELL.efi
       - scripts/test_nsh.sh
       - .github/workflows/nsh-harness.yml
   pull_request:
     paths:
       - payload/startup.nsh
+      - payload/EFI/Boot/BOOTX64.efi
       - payload/EFI/Boot/BOOTX64_SHELL.efi
       - scripts/test_nsh.sh
       - .github/workflows/nsh-harness.yml
