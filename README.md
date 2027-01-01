@@ -15,7 +15,7 @@ by firmware, not by SKU. Other models: see **Add support for another model**.
 > This modifies what runs at every boot. A config that does not match your
 > firmware can leave the machine unbootable, with no guaranteed recovery.
 > Check your model and BIOS version against the table above before
-> running anything.
+> running anything. RUN AT YOUR OWN RISK!
 
 ## Setup
 
