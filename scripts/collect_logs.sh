@@ -162,6 +162,31 @@ fi
 
 # --- Copy logs ---------------------------------------------------------------
 
+# The UEFI Shell writes its logs as UTF-16LE (BOM optional, ASCII chars carry
+# NUL high bytes). Convert collected copies to UTF-8 when they look UTF-16;
+# on any conversion error keep the original untouched.
+is_utf16() {
+    local f="$1"
+    if [[ "$(head -c 2 "$f" | od -An -tx1 | tr -d ' \n')" == "fffe" ]]; then
+        return 0
+    fi
+    # No BOM: a UTF-16LE log of ASCII text contains NUL bytes.
+    ! cmp -s <(tr -d '\0' <"$f") "$f"
+}
+
+convert_log_to_utf8() {
+    local f="$1" tmp
+    is_utf16 "$f" || return 0
+    tmp="$(mktemp "${f}.utf8.XXXXXX")" || return 0
+    if iconv -f UTF-16LE -t UTF-8 "$f" >"$tmp" 2>/dev/null; then
+        chmod --reference="$f" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+        mv -f "$tmp" "$f"
+    else
+        rm -f "$tmp"
+        echo "WARNING: could not convert $f from UTF-16LE to UTF-8; keeping original" >&2
+    fi
+}
+
 STAMP="$(date +%Y%m%d-%H%M%S)"
 collected=()
 while IFS= read -r -d '' src; do
@@ -169,6 +194,7 @@ while IFS= read -r -d '' src; do
     dest="$LOG_DIR/${STAMP}_${name}"
     mkdir -p "$LOG_DIR"
     cp -f "$src" "$dest"
+    convert_log_to_utf8 "$dest"
     collected+=("$dest")
 done < <(find "$ROOT_MNT" -maxdepth 1 -type f -iname '*.log' -print0 | sort -z)
 

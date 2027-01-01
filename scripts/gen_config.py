@@ -439,9 +439,10 @@ def main() -> None:
                 out.write_text(config_text)
                 rel = out.relative_to(REPO_ROOT)
                 print(f"\nwrote {rel} (new device)")
-                print(f"Test it: sudo scripts/make_usb.sh --config {rel} /dev/sdX")
-                print("         (Windows: .\\scripts\\make_usb.ps1 -Config "
-                      f"{rel} -Drive E:)")
+                print(f"Test it: sudo scripts/install_esp.sh --config {rel}"
+                      " then sudo scripts/make_usb.sh /dev/sdX")
+                print("         (Windows: .\\scripts\\install_esp.ps1 -Config "
+                      f"{rel} then .\\scripts\\make_usb.ps1 -Drive E:)")
                 print("If it works on your device, open a PR adding this config "
                       "file and a row to the Supported devices table in README.md.")
         if args.doc:

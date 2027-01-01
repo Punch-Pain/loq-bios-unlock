@@ -13,20 +13,20 @@ setup by patching `H2OFormBrowserDxe` in memory with SREP. Nothing is flashed.
 
 ## How it works
 
-- SREP (SmokelessRuntimeEFIPatcher 0.1.4c) is a UEFI application booted from the
-  USB stick. It loads `H2OFormBrowserDxe` and applies `SREP_Config.cfg`.
+- SREP (SmokelessRuntimeEFIPatcher 0.1.4c) is a UEFI driver staged on the
+  internal ESP and registered as a DXE driver. On every boot it loads
+  `H2OFormBrowserDxe` and applies `SREP_Config.cfg`.
 - `SREP_Config.cfg` patches the form-set visibility table inside
   `H2OFormBrowserDxe` in memory, flipping the `isShown` flag from `00000000`
   (hidden) to `01000000` (shown) for three form sets:
   - Advanced — `C6D4769E-7F48-4D2A-98E9-87ADCCF35CCC`
   - Power/Thermal — `A6712873-925F-46C6-90B4-A40F86A0917B`
   - third form set — `C1E0B01A-607E-4B75-B8BB-0631ECFAACF2`
-- The patch is in memory only: nothing is flashed and no NVRAM is written.
-- While the patch is active, the F2 BIOS setup shows the Advanced and
-  Power/Thermal tabs.
-- The patch lasts for the current boot session. To make SREP run on every
-  boot, register it as a DXE driver on the internal ESP (see Persistent
-  install).
+- The patch is applied in memory only: nothing is flashed. The single
+  persistent change is the driver registration the setup stick adds once
+  (see Setup).
+- While the driver is active, the F2 BIOS setup shows the Advanced and
+  Power/Thermal tabs on every boot.
 
 ## Supported devices
 
@@ -43,10 +43,12 @@ setup by patching `H2OFormBrowserDxe` in memory with SREP. Nothing is flashed.
    supported Insyde H2O layout, the script identifies the BIOS version and
    writes a new config into `configs/`. If your device is already covered, it
    says which existing config matched and writes nothing.
-3. Test the generated config with `sudo scripts/make_usb.sh --config
-   configs/<name>.cfg /dev/sdX` (Windows: `.\scripts\make_usb.ps1 -Drive E
-   -Config configs\<name>.cfg`). If the Advanced and Power/Thermal tabs appear,
-   open a PR adding the config file and a row to the table above.
+3. Test the generated config: stage it with `sudo scripts/install_esp.sh
+   --config configs/<name>.cfg` (Windows: `.\scripts\install_esp.ps1 -Config
+   configs\<name>.cfg`), build the setup stick (`sudo scripts/make_usb.sh
+   /dev/sdX` / `.\scripts\make_usb.ps1 -Drive E:`) and boot it. If the
+   Advanced and Power/Thermal tabs appear, open a PR adding the config file
+   and a row to the table above.
 
 `scripts/gen_config.py` downloads a BIOS (default: pinned SECN26WW from
 `https://download.lenovo.com/consumer/mobiles/secn26ww.exe`, SHA-256
@@ -97,61 +99,57 @@ prints the form-set GUID → title table and `--json OUT` dumps a settings tree.
 - Linux with root/sudo, or Windows with administrator rights, for the scripts.
 - `scripts/gen_config.py` additionally needs `7z` and `uefiextract` on PATH.
 
-## Quick start (one-shot unlock)
+## Setup
 
-1. Build the bootable USB:
-   - Linux: `sudo scripts/make_usb.sh /dev/sdX`
-   - Windows (admin): `.\scripts\make_usb.ps1 -Drive E:`
+1. Stage SREP on the internal EFI System Partition:
+   - Linux: `sudo scripts/install_esp.sh`
+   - Windows (admin): `.\scripts\install_esp.ps1`
 
    The default config is `configs/lenovo_loq_15irx11_83sc.cfg` (83SC);
    `--config <path>` (Linux) or `-Config <path>` (Windows) selects another.
-   The stick ends up with `EFI\Boot\BOOTX64.efi` (SREP), `EFI\Boot\BOOTX64_SHELL.efi`
-   (UEFI Shell), `startup.nsh`, and `SREP_Config.cfg` at the root.
-2. Plug the stick in, power on, spam F12 and select the USB drive. SREP runs,
-   applies the patch, and returns to the boot menu.
-3. From the boot menu, enter BIOS setup (press F2) — the Advanced and
-   Power/Thermal tabs are visible.
+   This places `\EFI\SREP\BOOTX64.efi`, `\EFI\SREP\SREP_Config.cfg` and
+   `\SREP_Config.cfg` on the ESP.
+2. Build the setup stick:
+   - Linux: `sudo scripts/make_usb.sh /dev/sdX`
+   - Windows (admin): `.\scripts\make_usb.ps1 -Drive E:`
 
-The patch lives only in memory for the current boot session: it does not
-survive a reboot (a fresh boot loads the original, unpatched firmware).
-For an unlock that is active on every boot, use the persistent install
-below.
+   The stick contains only the UEFI Shell as `EFI\Boot\BOOTX64.efi` (the
+   default boot file, so the firmware auto-boots it) and `startup.nsh` at
+   the root. It carries no SREP binary and no config — those live on the
+   ESP.
+3. Plug the stick in, reboot, press F12 and select the USB. The UEFI Shell
+   runs `startup.nsh` automatically: it registers the SREP driver on the
+   internal ESP, shows SUCCESS, counts down and exits.
+4. Remove the stick when the success screen says so. Press F2 during startup
+   — the Advanced and Power/Thermal tabs are there on every boot.
 
-## Persistent install
+### Why not a one-shot USB boot?
 
-1. Copy SREP into the internal ESP:
-   - Linux: `sudo scripts/install_esp.sh /boot/efi`
-   - Windows (admin): `.\scripts\install_esp.ps1`
-
-   Same default config as above; add `--config <path>` / `-Config <path>` to
-   use another. This places `\EFI\SREP\BOOTX64.efi`, `\EFI\SREP\SREP_Config.cfg`
-   and `\SREP_Config.cfg` on the ESP.
-2. Boot the USB stick once into the UEFI Shell (F12, select USB).
-   `startup.nsh` auto-runs and registers SREP as a driver.
-3. If automatic registration did not run, do it manually in the UEFI Shell:
-
-   ```
-   map -r
-   ```
-
-   Find the `fsX:` that maps to the internal ESP (the one containing
-   `\EFI\SREP\`), then:
-
-   ```
-   bcfg driver add 0 fsX:\EFI\SREP\BOOTX64.efi "SREP-Patch"
-   bcfg driver dump
-   ```
-
-   `bcfg driver dump` must list `SREP-Patch`. Then `exit`, remove the USB and
-   reboot. SREP now runs from the internal ESP on every boot.
+On this firmware the F12 boot menu lists only devices; it has no entry that
+opens BIOS setup. A memory patch applied during a USB boot can therefore
+never be verified in the same session — once the patched boot returns you can
+no longer reach F2 with the patch active. Registering the SREP driver
+persistently on the internal ESP is the only working flow. (This also
+explains the second symptom reported in issue #1.)
 
 ## Recovery / undo
 
-- One-shot: remove the USB. A reboot without it leaves the patch unapplied.
-- Persistent: boot the USB UEFI Shell and run `bcfg driver rm 0`, or delete
-  `\EFI\SREP\` (and `\SREP_Config.cfg`) from the ESP.
+- Boot the setup stick and hold ESC at the "skip startup.nsh" prompt to get
+  an interactive UEFI Shell, then remove the driver entry:
+
+  ```
+  bcfg driver rm 0
+  bcfg driver dump
+  ```
+
+  `bcfg driver dump` must no longer list `SREP-Patch`. Then `exit`, remove the
+  stick and reboot.
+- Delete the ESP files `\EFI\SREP\` and `\SREP_Config.cfg` manually (e.g.
+  `sudo rm -rf /boot/efi/EFI/SREP /boot/efi/SREP_Config.cfg` on Linux; on
+  Windows mount the ESP with `mountvol S: /s` and delete them, then
+  `mountvol S: /d`).
 - F2 → Load Setup Defaults does not remove the driver entry; use `bcfg`.
-- Because the patch is memory-only, removing the USB/driver and rebooting
+- Because the patch is memory-only, removing the driver and rebooting
   restores the stock setup.
 
 ## Unsupported firmware / troubleshooting
@@ -160,24 +158,45 @@ below.
   configuration. This includes the cause of issue #1: the same model name with
   a different firmware build produced 0 matches. Open an issue and attach the
   full `gen_config.py` output.
-- No Advanced tab after the USB boot: confirm the USB actually booted as a UEFI
-  device, that `SREP_Config.cfg` sits at the USB root, and that you entered F2
-  setup in the same boot session — the patch is memory-only and does not
-  survive a reboot. For an unlock that survives reboots, use the persistent
-  install.
-- After persistent install: boot the UEFI Shell and check `bcfg driver dump`
-  for the `SREP-Patch` entry.
+- No Advanced tab after setup: confirm `install_esp` ran before the stick
+  (the autorun reports FAILED and writes `SREP_setup.log` to the stick when
+  SREP is missing from the ESP), then boot the UEFI Shell and check
+  `bcfg driver dump` for the `SREP-Patch` entry.
+- `SREP-Patch` is missing after setup: boot the stick, hold ESC at the "skip
+  startup.nsh" prompt to get an interactive UEFI Shell, then register the
+  driver manually (find the `fsX:` whose `\EFI\SREP\` holds SREP — `map -r`
+  shows the mappings):
+
+  ```
+  bcfg driver add 0 fsX:\EFI\SREP\BOOTX64.efi "SREP-Patch"
+  bcfg driver dump
+  ```
 
 ### Diagnostics
 
-SREP writes `SREP.log` to the root of the filesystem it booted from: the USB
-stick root for a one-shot boot, or the internal ESP root when installed
-persistently. Collect the logs into the gitignored `logs/` folder and attach
-them to your issue:
+SREP writes `SREP.log` to the root of the filesystem it booted from — the
+internal ESP root. The stick's autorun writes `SREP_setup.log`: to the
+internal ESP on success, or to the USB stick root on failure (SREP not
+found). Both are UTF-16LE; `collect_logs` converts them to UTF-8 while
+copying. Collect the logs into the gitignored `logs/` folder and attach them
+to your issue:
 
 ```
 sudo ./scripts/collect_logs.sh /dev/sdX1   # or --esp; Linux
 .\scripts\collect_logs.ps1 -UsbDrive E     # or -Esp; Windows (admin for -Esp)
+```
+
+## Development
+
+### Testing (no hardware)
+
+`scripts/test_nsh.sh` boots `payload/startup.nsh` under QEMU + OVMF and
+asserts both branches: success (SREP present on the ESP → driver registered,
+`SREP_setup.log` written to the ESP) and failure (`SREP_setup.log` written to
+the stick). Requires `qemu-system-x86_64` and `edk2-ovmf`.
+
+```
+sudo ./scripts/test_nsh.sh
 ```
 
 ## Credits

@@ -6,6 +6,8 @@
     Copies every *.log file from the root of the USB stick (or the internal EFI
     System Partition) into the gitignored logs\ folder of this repository, with
     a timestamp prefix: logs\<YYYYMMDD-HHMMSS>_<name>.
+    Logs written by the UEFI Shell are UTF-16LE; collected copies that look
+    UTF-16 are converted to UTF-8 in place (the original is kept on failure).
     -Esp requires an elevated PowerShell (mountvol /s).
 .EXAMPLE
     .\scripts\collect_logs.ps1 -UsbDrive E
@@ -38,6 +40,29 @@ if (-not $Esp -and -not $UsbDrive) {
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $logDir   = Join-Path $repoRoot 'logs'
 $stamp    = Get-Date -Format 'yyyyMMdd-HHmmss'
+
+# The UEFI Shell writes logs as UTF-16LE (BOM optional, ASCII chars carry NUL
+# high bytes). Convert a collected copy to UTF-8 when it looks UTF-16; on any
+# failure keep the original untouched.
+function Convert-LogToUtf8 {
+    param([string]$Path)
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $looksUtf16 = ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE)
+    if (-not $looksUtf16) {
+        for ($i = 1; $i -lt $bytes.Length; $i += 2) {
+            if ($bytes[$i] -eq 0) { $looksUtf16 = $true; break }
+        }
+    }
+    if (-not $looksUtf16) { return }
+    try {
+        $text = [IO.File]::ReadAllText($Path, [Text.Encoding]::Unicode)
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText($Path, $text, $utf8)
+    }
+    catch {
+        Write-Warning "Could not convert $(Split-Path -Leaf $Path) from UTF-16LE to UTF-8; keeping original."
+    }
+}
 
 $rootPath = $null
 $mountedEsp = $false
@@ -84,6 +109,7 @@ try {
         foreach ($log in $logs) {
             $dest = Join-Path $logDir ("{0}_{1}" -f $stamp, $log.Name)
             Copy-Item -LiteralPath $log.FullName -Destination $dest -Force
+            Convert-LogToUtf8 -Path $dest
             $collected += $dest
         }
     }

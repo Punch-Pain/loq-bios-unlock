@@ -1,22 +1,20 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Copy the SREP payload to an already FAT32-formatted removable USB drive.
+    Build the SREP setup stick on an already FAT32-formatted removable USB drive.
 .DESCRIPTION
     Does NOT format the drive. Verifies the volume is removable and FAT32,
-    then copies EFI\Boot\BOOTX64.efi, EFI\Boot\BOOTX64_SHELL.efi,
-    SREP_Config.cfg and startup.nsh to the drive root. SREP_Config.cfg comes
-    from -Config (default: configs\lenovo_loq_15irx11_83sc.cfg).
+    then copies the UEFI Shell to EFI\Boot\BOOTX64.efi (the default boot file,
+    so the firmware auto-boots it) and startup.nsh to the drive root. The
+    autorun registers the SREP driver that install_esp.ps1 staged on the
+    internal ESP; the stick carries no SREP binary and no config.
 .EXAMPLE
     .\scripts\make_usb.ps1 -Drive E
-.EXAMPLE
-    .\scripts\make_usb.ps1 -Drive E -Config configs\kfcn29ww.cfg
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [string]$Drive,
-    [string]$Config = ''
+    [string]$Drive
 )
 
 Set-StrictMode -Version Latest
@@ -35,16 +33,9 @@ if ($letter -notmatch '^[A-Z]$') {
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $payload  = Join-Path $repoRoot 'payload'
-$cfgPath  = if ($Config) { $Config } else { Join-Path $repoRoot 'configs\lenovo_loq_15irx11_83sc.cfg' }
-
-if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
-    Fail "Config file not found: $cfgPath. Pick one from $(Join-Path $repoRoot 'configs') or generate one with: python3 scripts/gen_config.py --bios <file>"
-}
 
 $items = @(
-    @{ Src = (Join-Path $payload 'EFI\Boot\BOOTX64.efi');       Dst = 'EFI\Boot\BOOTX64.efi' },
-    @{ Src = (Join-Path $payload 'EFI\Boot\BOOTX64_SHELL.efi'); Dst = 'EFI\Boot\BOOTX64_SHELL.efi' },
-    @{ Src = $cfgPath;                                          Dst = 'SREP_Config.cfg' },
+    @{ Src = (Join-Path $payload 'EFI\Boot\BOOTX64_SHELL.efi'); Dst = 'EFI\Boot\BOOTX64.efi' },
     @{ Src = (Join-Path $payload 'startup.nsh');                Dst = 'startup.nsh' }
 )
 
@@ -95,8 +86,11 @@ foreach ($item in $items) {
 }
 
 Write-Host ''
-Write-Host "USB stick ${letter}: is ready."
+Write-Host "Setup stick ${letter}: is ready."
 Write-Host 'Next steps:'
-Write-Host '  1. Reboot and press F12 (boot menu), select the USB UEFI entry.'
-Write-Host '  2. Let the UEFI Shell run startup.nsh (registers the SREP driver on the internal ESP).'
-Write-Host '  3. Reboot and enter F2 setup - the Advanced tab should now be visible.'
+Write-Host '  1. Make sure .\scripts\install_esp.ps1 has been run first - the stick needs'
+Write-Host '     SREP already staged on the internal ESP (it carries no SREP itself).'
+Write-Host '  2. Reboot, press F12 (boot menu) and select the USB. The UEFI Shell runs'
+Write-Host '     startup.nsh automatically and registers the SREP driver.'
+Write-Host '  3. Remove the stick when the success screen says so. F2 now shows the'
+Write-Host '     Advanced tab on every boot.'

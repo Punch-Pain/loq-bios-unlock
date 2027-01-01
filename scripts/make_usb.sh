@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Create a bootable SREP USB stick. WIPES the target disk completely.
-# Usage: sudo ./scripts/make_usb.sh [--config PATH] /dev/sdX
+# Create the SREP setup USB stick. WIPES the target disk completely.
+# The stick boots the UEFI Shell once; startup.nsh registers the SREP driver
+# that install_esp.sh already staged on the internal ESP.
+# Usage: sudo ./scripts/make_usb.sh /dev/sdX
 set -euo pipefail
 
 usage() {
-    echo "Usage: sudo $0 [--config PATH] /dev/sdX" >&2
+    echo "Usage: sudo $0 /dev/sdX" >&2
     exit 1
 }
 
@@ -13,18 +15,8 @@ die() {
     exit 1
 }
 
-CFG_ARG=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --config)
-            [[ $# -ge 2 ]] || die "--config needs a path argument (usage: sudo $0 [--config PATH] /dev/sdX)"
-            CFG_ARG="$2"
-            shift 2
-            ;;
-        --config=*)
-            CFG_ARG="${1#*=}"
-            shift
-            ;;
         -h|--help)
             usage
             ;;
@@ -33,7 +25,7 @@ while [[ $# -gt 0 ]]; do
             break
             ;;
         -*)
-            die "unknown option: $1 (usage: sudo $0 [--config PATH] /dev/sdX)"
+            die "unknown option: $1 (usage: sudo $0 /dev/sdX)"
             ;;
         *)
             break
@@ -45,14 +37,10 @@ done
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PAYLOAD_DIR="$REPO_ROOT/payload"
-SREP_EFI="$PAYLOAD_DIR/EFI/Boot/BOOTX64.efi"
 SHELL_EFI="$PAYLOAD_DIR/EFI/Boot/BOOTX64_SHELL.efi"
-SREP_CFG="${CFG_ARG:-$REPO_ROOT/configs/lenovo_loq_15irx11_83sc.cfg}"
 STARTUP_NSH="$PAYLOAD_DIR/startup.nsh"
 
-[[ -f "$SREP_CFG" ]] || die "config file not found: $SREP_CFG
-Pick one from $REPO_ROOT/configs/, or generate one for your BIOS with: python3 scripts/gen_config.py --bios <file>"
-for f in "$SREP_EFI" "$SHELL_EFI" "$STARTUP_NSH"; do
+for f in "$SHELL_EFI" "$STARTUP_NSH"; do
     [[ -f "$f" ]] || die "payload file missing: $f"
 done
 
@@ -61,6 +49,27 @@ for tool in sfdisk mkfs.vfat mmd mcopy; do
 done
 
 [[ $EUID -eq 0 ]] || die "must be run as root: sudo $0 $1"
+
+# --- Soft prerequisite check: is SREP staged on the internal ESP? ------------
+
+# The stick carries no SREP binary; startup.nsh registers the copy that
+# install_esp put on the internal ESP. Detect a mounted ESP read-only (no
+# mounting, no writes) and warn if SREP is not there yet. Non-fatal.
+ESP_MOUNT=""
+for mp in /boot/efi /efi /boot; do
+    if [[ "$(findmnt -n -o FSTYPE -M "$mp" 2>/dev/null || true)" == "vfat" ]]; then
+        ESP_MOUNT="$mp"
+        break
+    fi
+done
+if [[ -n "$ESP_MOUNT" && ! -f "$ESP_MOUNT/EFI/SREP/BOOTX64.efi" ]]; then
+    cat >&2 <<EOF
+WARNING: $ESP_MOUNT has no EFI/SREP/BOOTX64.efi.
+         This stick only runs the UEFI Shell autorun; SREP must already be
+         staged on the internal ESP. Run scripts/install_esp.sh first, or the
+         stick will report FAILED.
+EOF
+fi
 
 # --- Resolve target disk -----------------------------------------------------
 
@@ -162,24 +171,22 @@ mkfs.vfat -F 32 -n SREP "$PART" >/dev/null
 
 # --- Copy payload with mtools (no mounting) ----------------------------------
 
-echo "Copying payload to $PART..." >&2
+echo "Copying setup payload to $PART..." >&2
 mmd -i "$PART" ::/EFI ::/EFI/Boot
-mcopy -i "$PART" "$SREP_EFI" "$SHELL_EFI" ::/EFI/Boot/
-# SREP reads its config from the device root as SREP_Config.cfg — copy under
-# that name regardless of the source config's filename.
-mcopy -i "$PART" "$SREP_CFG" ::/SREP_Config.cfg
-mcopy -i "$PART" "$STARTUP_NSH" ::/
+# The UEFI Shell is the default boot file so the firmware auto-boots it.
+mcopy -i "$PART" "$SHELL_EFI" ::/EFI/Boot/BOOTX64.efi
+mcopy -i "$PART" "$STARTUP_NSH" ::/startup.nsh
 sync
 
 cat <<EOF
 
-USB stick $DEV is ready.
+Setup stick $DEV is ready.
 
-Next steps (one-shot unlock):
-  1. Reboot and press F12 (boot menu), select the USB UEFI entry.
-     SREP runs and patches the BIOS setup in memory, then returns to the boot menu.
-  2. At the boot menu, press F2 to enter setup - the Advanced tab should be visible.
-     NOTE: the patch is memory-only and lasts only for this boot session;
-     a fresh reboot loads unpatched firmware.
-To make the unlock persistent (active on every boot), see "Persistent install" in README.md.
+Next steps:
+  1. Make sure scripts/install_esp.sh has been run first - the stick needs
+     SREP already staged on the internal ESP (it carries no SREP itself).
+  2. Reboot, press F12 (boot menu) and select the USB. The UEFI Shell runs
+     startup.nsh automatically and registers the SREP driver.
+  3. Remove the stick when the success screen says so. F2 now shows the
+     Advanced tab on every boot.
 EOF
