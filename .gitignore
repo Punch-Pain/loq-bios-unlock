@@ -12,6 +12,7 @@ signed_SE.ROM*
 secn*.exe
 osdump/
 work/
+binaryblobs/
 
 # Python
 __pycache__/

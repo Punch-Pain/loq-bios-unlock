@@ -5,8 +5,8 @@ setup by patching `H2OFormBrowserDxe` in memory with SREP. Nothing is flashed.
 
 > [!WARNING]
 > Patching firmware-related code carries risk. This is verified only on the
-> Lenovo LOQ Essential 15IRX11 (machine type 83SC) with BIOS SECN22WW or
-> SECN26WW. It is not tested on any other model or firmware build. This
+> devices and BIOS versions listed under **Supported devices** below. It is
+> not tested on any other hardware or firmware build. This
 > repository is licensed under GPL-3.0 with no warranty, and the third-party
 > payload is not covered by that license (see `THIRD_PARTY_NOTICES.md`). You are
 > responsible for any consequences of running it.
@@ -28,31 +28,56 @@ setup by patching `H2OFormBrowserDxe` in memory with SREP. Nothing is flashed.
   boot, register it as a DXE driver on the internal ESP (see Persistent
   install).
 
-## Supported firmware
+## Supported devices
 
-| BIOS | Status | Notes |
+| Device | BIOS | Status |
 |---|---|---|
-| SECN22WW | Verified | |
-| SECN26WW | Verified | `H2OFormBrowserDxe` is byte-identical to SECN22WW, so one `SREP_Config.cfg` covers both |
-| anything else | Not verified | run `scripts/gen_config.py` |
+| Lenovo LOQ Essential 15IRX11 (machine type 83SC) | SECN22WW | Verified |
+| Lenovo LOQ Essential 15IRX11 (83SC) | SECN26WW | Verified — `H2OFormBrowserDxe` is byte-identical to SECN22WW, so one `SREP_Config.cfg` covers both |
+| Other LOQ models / machine types | any | Not verified — run `scripts/gen_config.py`; form-set GUIDs are discovered automatically from the SetupUtility IFR, so if the BIOS is an Insyde H2O layout the generated config should work. Add your device to this table via a PR or issue. |
 
 `scripts/gen_config.py` downloads a BIOS (default: pinned SECN26WW from
 `https://download.lenovo.com/consumer/mobiles/secn26ww.exe`, SHA-256
 `7d0991746cb4f9a51c4f5035c754c1404f397a916fdffce381393cd81924e3ef`), extracts
-`H2OFormBrowserDxe`, and checks the three patterns:
+`H2OFormBrowserDxe` and `SetupUtility`, parses the HII/IFR form definitions in
+`SetupUtility` to resolve the GUIDs of the Power, Advanced and Main form sets,
+and locates those GUIDs in the `H2OFormBrowserDxe` form-set visibility table.
+The SREP patterns are generated from the GUIDs found, so the same command
+covers future BIOS versions and other H2O-based LOQ models. The three GUIDs
+baked into `payload/SREP_Config.cfg` are kept as a cross-check: the run prints
+`discovery matches known patterns` on the verified builds, otherwise it notes
+that new form-set GUIDs were discovered and still emits a config for them.
 
 ```
 python3 scripts/gen_config.py              # downloads the pinned SECN26WW
 python3 scripts/gen_config.py --bios /path/to/secnXXww.exe
+python3 scripts/gen_config.py --emit SREP_Config.cfg
 ```
 
-Exit code 0 means all three patterns match and are patchable. Exit code 1
-means the firmware is unsupported. Exit code 2 means a tool/environment
-error (missing `7z`/`uefiextract`, download failure).
+Exit code 0 means all three form sets were found and are patchable. Exit code
+1 means the firmware is unsupported (a target form set is missing from the
+IFR, or its GUID is absent from `H2OFormBrowserDxe`). Exit code 2 means a
+tool/environment error (missing `7z`/`uefiextract`, download failure).
+
+Downloads and extraction are cached in `binaryblobs/` (gitignored), so
+repeated runs and maintenance of new BIOS versions reuse the same files.
+
+## Documentation
+
+`documentation/loq_83sc.json` lists every setting in the Advanced and
+Power/Thermal menus: the form-set tree (titles, submenus, setting prompts)
+parsed from the SECN26WW `SetupUtility` IFR, no varstore offsets. Regenerate
+it for any BIOS with:
+
+```
+python3 scripts/gen_config.py --doc documentation/loq_83sc.json
+```
+
+The underlying parser is `scripts/ifr.py`; `python3 scripts/ifr.py <dump_root>`
+prints the form-set GUID → title table and `--json OUT` dumps a settings tree.
 
 ## Requirements
 
-- Lenovo LOQ Essential 15IRX11, machine type 83SC.
 - USB stick, 1 GB or larger, FAT32.
 - Linux with root/sudo, or Windows with administrator rights, for the scripts.
 - `scripts/gen_config.py` additionally needs `7z` and `uefiextract` on PATH.
