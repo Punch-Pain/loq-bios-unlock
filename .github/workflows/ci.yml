@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install lint tools
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: bash syntax + shellcheck
+        run: |
+          bash -n scripts/*.sh
+          shellcheck --severity=error scripts/*.sh
+      - name: python compile
+        run: python3 -m py_compile scripts/gen_config.py scripts/ifr.py
+      - name: powershell parse
+        run: |
+          sudo snap install powershell --classic
+          for f in scripts/*.ps1; do
+            echo "parsing $f"
+            pwsh -NoProfile -Command "[System.Management.Automation.Language.Parser]::ParseFile('$PWD/$f', [ref]\$null, [ref]\$e) | Out-Null; if (\$e) { \$e | ForEach-Object { Write-Host \$_.Message }; exit 1 }"
+          done
+
+  nsh-harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU + OVMF + FAT tools
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf mtools dosfstools util-linux
+      - name: Locate OVMF firmware
+        run: |
+          OVMF_CODE=$(ls /usr/share/ovmf/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE_4M.fd 2>/dev/null | head -n1)
+          OVMF_VARS=$(ls /usr/share/ovmf/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd 2>/dev/null | head -n1)
+          [[ -n "$OVMF_CODE" && -n "$OVMF_VARS" ]] || { echo "OVMF firmware not found"; exit 1; }
+          echo "OVMF_CODE=$OVMF_CODE" >> "$GITHUB_ENV"
+          echo "OVMF_VARS=$OVMF_VARS" >> "$GITHUB_ENV"
+      - name: Boot startup.nsh under UEFI (QEMU/OVMF, no KVM — allow ~10 min)
+        run: sudo env OVMF_VARS="$OVMF_VARS" scripts/test_nsh.sh --ovmf-code "$OVMF_CODE"
