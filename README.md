@@ -16,54 +16,58 @@ is flashed, no NVRAM is written.
 | LOQ Essential 15IRX11 (machine type 83SC) | SECN22WW / SECN26WW | `configs/lenovo_loq_15irx11_83sc.cfg` |
 
 One BIOS image ships for all 83SC SKUs (i5/i7, any GPU) — the config is keyed
-by firmware, not SKU. Other models: see **Not supported yet?**
+by firmware, not SKU. Other models: see **Not supported yet?** under your OS.
 
-## Setup
+## Linux
 
-Requires: USB stick (1 GB+), `python3`, root (Linux) / admin (Windows).
+Requires: USB stick (1 GB+), `python3`, root.
 
-```bash
-sudo scripts/install.sh
-```
-```powershell
-.\scripts\install.ps1
-```
+### Setup
 
-The installer detects your machine, picks the matching config from
-`configs/catalog.json`, stages SREP on the internal ESP, then builds the
-setup stick — warning first that the stick will be **completely formatted**
-(`yes`/`y` to proceed; the Windows script instead replaces the files on a
-stick you've pre-formatted FAT32).
+1. Plug in a USB stick — everything on it will be erased.
+2. Run the installer:
 
-Then:
+   ```bash
+   sudo scripts/install.sh
+   ```
 
-1. Reboot → **F12** → select the USB. The setup runs itself: registers the
-   SREP driver, shows SUCCESS, counts down, exits.
-2. Remove the stick. **F2** during startup — Advanced is there on every boot.
+   It detects your machine, picks the matching config, stages SREP on the
+   internal EFI partition, then formats the stick as the setup stick
+   (it warns you first and asks for `yes`).
+3. Reboot, press **F12**, select the USB. The setup runs itself: it
+   registers the SREP driver, shows SUCCESS, counts down and exits.
+4. Remove the stick. Press **F2** during startup — the Advanced tab is
+   there on every boot.
 
-`--check` / `-Check` prints what would be detected and matched, writing nothing.
+### Not supported yet?
 
-## Not supported yet?
+If no config exists for your machine, the installer tells you and exits.
+To add support:
 
-The installer exits with your machine's details and these steps:
+1. Download your model's BIOS update from Lenovo support.
+2. Generate a config from it (needs `p7zip` and `uefitool` installed):
 
-```bash
-# 1. download your model's BIOS update from Lenovo support, then:
-python3 scripts/gen_config.py --bios <downloaded.exe> --device "Friendly Name"
-sudo scripts/install.sh        # 2. re-run — your new config is used automatically
-```
+   ```bash
+   python3 scripts/gen_config.py --bios <downloaded.exe> --device "Friendly Name"
+   ```
 
-`gen_config.py` extracts the firmware, identifies the BIOS version, and
-derives the patch patterns from the IFR form-set titles (Advanced / Power /
-Main) — no manual pattern hunting; works for any Insyde H2O BIOS. New configs
-land in `configs/` with a catalog entry — PR them together with a row in the
-table above. Downloads and extraction are cached in gitignored `binaryblobs/`.
-(`gen_config.py` needs `7z` and `uefiextract` on PATH.)
+3. Re-run the installer — your new config is picked up automatically:
 
-## Remove
+   ```bash
+   sudo scripts/install.sh
+   ```
 
-1. Re-run the installer → choose **remove** at the prompt
-   (deletes `EFI\SREP\` and `SREP_Config.cfg` from the ESP).
+Boot the stick and check F2; if it works, open a PR with the new config
+file and a row in the table above.
+
+### Remove
+
+1. Re-run the installer and choose **remove** at the prompt:
+
+   ```bash
+   sudo scripts/install.sh
+   ```
+
 2. Boot the setup stick, hold **ESC** at the "skip startup.nsh" prompt, then:
 
    ```
@@ -71,41 +75,110 @@ table above. Downloads and extraction are cached in gitignored `binaryblobs/`.
    bcfg driver dump
    ```
 
-Reboot — stock setup restored (the patch is memory-only).
+3. Reboot — stock setup restored.
+
+### Diagnostics
+
+`SREP.log` (patch results) and `SREP_setup.log` (setup result) are written
+to the EFI partition or the stick. Collect them as plain UTF-8 text:
+
+```bash
+sudo scripts/collect_logs.sh --esp          # from the EFI partition
+sudo scripts/collect_logs.sh /dev/sdX1      # from the stick
+```
+
+Attach them when you open an issue.
+
+## Windows
+
+Requires: USB stick formatted FAT32, administrator.
+
+### Setup
+
+1. Format the stick as FAT32 (Disk Management, or `format E: /FS:FAT32`).
+2. Run the installer as admin:
+
+   ```powershell
+   .\scripts\install.ps1
+   ```
+
+   It detects your machine, picks the matching config, stages SREP on the
+   internal EFI partition, then writes the two setup files onto the stick
+   (it warns you first and asks for `yes`).
+3. Reboot, press **F12**, select the USB. The setup runs itself: it
+   registers the SREP driver, shows SUCCESS, counts down and exits.
+4. Remove the stick. Press **F2** during startup — the Advanced tab is
+   there on every boot.
+
+### Not supported yet?
+
+If no config exists for your machine, the installer tells you and exits.
+To add support:
+
+1. Download your model's BIOS update from Lenovo support.
+2. Generate a config from it (needs 7-Zip and UEFIExtract on PATH):
+
+   ```powershell
+   python scripts/gen_config.py --bios <downloaded.exe> --device "Friendly Name"
+   ```
+
+3. Re-run the installer — your new config is picked up automatically:
+
+   ```powershell
+   .\scripts\install.ps1
+   ```
+
+Boot the stick and check F2; if it works, open a PR with the new config
+file and a row in the table above.
+
+### Remove
+
+1. Re-run the installer and choose **remove** at the prompt.
+2. Boot the setup stick, hold **ESC** at the "skip startup.nsh" prompt, then:
+
+   ```
+   bcfg driver rm 0
+   bcfg driver dump
+   ```
+
+3. Reboot — stock setup restored.
+
+### Diagnostics
+
+`SREP.log` (patch results) and `SREP_setup.log` (setup result) are written
+to the EFI partition or the stick. Collect them as plain UTF-8 text:
+
+```powershell
+.\scripts\collect_logs.ps1 -Esp             # from the EFI partition
+.\scripts\collect_logs.ps1 -UsbDrive E      # from the stick
+```
+
+Attach them when you open an issue.
 
 ## How it works
 
-- SREP 0.1.4c is registered once as a DXE driver on the ESP (the setup
-  stick's `startup.nsh` runs `bcfg driver add` for you).
+- SREP 0.1.4c is registered once as a DXE driver on the EFI partition
+  (the setup stick's `startup.nsh` runs `bcfg driver add` for you).
 - Every boot it flips the `isShown` flag of three form sets in
-  `H2OFormBrowserDxe`'s in-memory visibility table: Advanced, Power/Thermal, Main.
-- Why not a one-shot USB boot? This firmware's F12 menu lists only devices —
-  no setup entry — so a session patch can never be verified before it dies
-  with the reboot. The persistent driver is the only working flow (this also
-  explains the second symptom in issue #1).
-
-## Diagnostics
-
-`SREP.log` (patch results) and `SREP_setup.log` (setup result) land on the ESP
-or stick root as UTF-16; collect them as UTF-8 into gitignored `logs/`:
-
-```bash
-sudo scripts/collect_logs.sh --esp          # or /dev/sdX1
-```
-```powershell
-.\scripts\collect_logs.ps1 -Esp             # or -UsbDrive E
-```
-
-Attach them to issues. `documentation/loq_83sc.json` lists every setting in
-the Advanced and Power menus (regenerate: `gen_config.py --doc`).
+  `H2OFormBrowserDxe`'s in-memory visibility table: Advanced,
+  Power/Thermal, Main.
+- Why not a one-shot USB boot? This firmware's F12 menu lists only
+  devices — no setup entry — so a session patch can never be verified
+  before it dies with the reboot. The persistent driver is the only
+  working flow (this also explains the second symptom in issue #1).
 
 ## Development
 
-- `sudo scripts/install.sh --check` — zero-write machine/config diagnostic.
-- `sudo scripts/test_nsh.sh` — boots `payload/startup.nsh` under QEMU + OVMF
-  and asserts both branches (needs `qemu-system-x86_64`, `edk2-ovmf`).
+- `sudo scripts/install.sh --check` (Linux) / `.\scripts\install.ps1 -Check`
+  (Windows) — prints the detected machine and the config it matches,
+  writes nothing.
+- `sudo scripts/test_nsh.sh` — boots `payload/startup.nsh` under
+  QEMU + OVMF and asserts both branches (needs `qemu-system-x86_64`,
+  `edk2-ovmf`).
 - CI: lint on every push; the QEMU harness only when `startup.nsh`, the
   Shell binary or the harness itself change.
+- `documentation/loq_83sc.json` lists every setting in the Advanced and
+  Power menus (regenerate: `python3 scripts/gen_config.py --doc <file>`).
 
 ## Credits
 
