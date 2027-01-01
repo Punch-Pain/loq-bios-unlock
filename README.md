@@ -1,6 +1,5 @@
-# Lenovo LOQ BIOS unlock
+#<img width="1280" height="640" alt="Group" src="https://github.com/user-attachments/assets/b3bdb94c-0744-4ba9-a533-f388b426d356" />
 
-<img width="1280" height="640" alt="Group" src="https://github.com/user-attachments/assets/b3bdb94c-0744-4ba9-a533-f388b426d356" />
 
 Shows the hidden **Advanced** and **Power/Thermal** tabs in the F2 BIOS setup.
 
