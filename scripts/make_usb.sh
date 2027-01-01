@@ -140,6 +140,10 @@ label: dos
 , , 0c
 SFDISK
 
+# Ask the kernel to rescan the partition table (helps on loop devices and
+# slow card readers; harmless on real USB disks).
+command -v partprobe >/dev/null 2>&1 && partprobe "$DEV" 2>/dev/null || true
+
 # Partition node: nvme0n1 -> nvme0n1p1, sdb -> sdb1
 if [[ "$NAME" =~ [0-9]$ ]]; then
     PART="${DEV}p1"
@@ -161,15 +165,19 @@ mkfs.vfat -F 32 -n SREP "$PART" >/dev/null
 echo "Copying payload to $PART..." >&2
 mmd -i "$PART" ::/EFI ::/EFI/Boot
 mcopy -i "$PART" "$SREP_EFI" "$SHELL_EFI" ::/EFI/Boot/
-mcopy -i "$PART" "$SREP_CFG" "$STARTUP_NSH" ::/
+# SREP reads its config from the device root as SREP_Config.cfg — copy under
+# that name regardless of the source config's filename.
+mcopy -i "$PART" "$SREP_CFG" ::/SREP_Config.cfg
+mcopy -i "$PART" "$STARTUP_NSH" ::/
 sync
 
 cat <<EOF
 
 USB stick $DEV is ready.
 
-Next steps:
+Next steps (one-shot unlock):
   1. Reboot and press F12 (boot menu), select the USB UEFI entry.
-  2. Let the UEFI Shell run startup.nsh (registers the SREP driver on the internal ESP).
-  3. Reboot and enter F2 setup - the Advanced tab should now be visible.
+     SREP runs and patches the BIOS setup in memory, then returns to the boot menu.
+  2. Boot Windows/Linux, then reboot and press F2 - the Advanced tab should be visible.
+To make the unlock persistent (runs on every boot), see "Persistent install" in README.md.
 EOF

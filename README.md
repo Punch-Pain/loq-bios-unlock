@@ -162,6 +162,18 @@ This is not persistent: reboot without the USB and the tabs are gone.
 - After persistent install: boot the UEFI Shell and check `bcfg driver dump`
   for the `SREP-Patch` entry.
 
+### Diagnostics
+
+SREP writes `SREP.log` to the root of the filesystem it booted from: the USB
+stick root for a one-shot boot, or the internal ESP root when installed
+persistently. Collect the logs into the gitignored `logs/` folder and attach
+them to your issue:
+
+```
+sudo ./scripts/collect_logs.sh /dev/sdX1   # or --esp; Linux
+.\scripts\collect_logs.ps1 -UsbDrive E     # or -Esp; Windows (admin for -Esp)
+```
+
 ## Credits
 
 - SREP (SmokelessRuntimeEFIPatcher) by James (SmokelessCPU) — original repository

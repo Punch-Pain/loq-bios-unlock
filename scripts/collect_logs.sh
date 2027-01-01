@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# Collect SREP diagnostics logs (SREP.log) from a USB stick or the internal ESP.
+# Usage: sudo ./scripts/collect_logs.sh <usb-device|mountpoint>
+#        sudo ./scripts/collect_logs.sh --esp
+set -euo pipefail
+
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<EOF
+Usage: sudo $0 <usb-device|mountpoint>
+       sudo $0 --esp
+
+  <usb-device>    /dev/sdX (partition 1 is used), /dev/sdX1, or a mountpoint
+  --esp           auto-detect the internal EFI System Partition
+EOF
+}
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+LOG_DIR="$REPO_ROOT/logs"
+
+TEMP_MOUNT=""
+cleanup() {
+    if [[ -n "$TEMP_MOUNT" ]]; then
+        sync
+        umount "$TEMP_MOUNT" 2>/dev/null || true
+        rmdir "$TEMP_MOUNT" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+
+if [[ $# -lt 1 ]]; then
+    usage >&2
+    exit 1
+fi
+
+MODE=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --esp)
+            MODE="esp"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die "unknown option: $1 (usage: sudo $0 <usb-device|mountpoint> | --esp)"
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if [[ "$MODE" == "esp" ]]; then
+    [[ $# -eq 0 ]] || die "--esp takes no other arguments"
+    TARGET=""
+else
+    [[ $# -eq 1 ]] || { usage >&2; exit 1; }
+    TARGET="$1"
+fi
+
+[[ $EUID -eq 0 ]] || die "must be run as root: sudo $0"
+
+# --- Locate the ESP (same logic as scripts/install_esp.sh) -------------------
+
+find_mounted_esp() {
+    local mp src fstype
+    for mp in /boot/efi /efi /boot; do
+        fstype="$(findmnt -n -o FSTYPE -M "$mp" 2>/dev/null || true)"
+        src="$(findmnt -n -o SOURCE -M "$mp" 2>/dev/null || true)"
+        if [[ -n "$src" && "$fstype" == "vfat" ]]; then
+            echo "$mp"
+            return 0
+        fi
+    done
+    return 1
+}
+
+find_esp_partition() {
+    local line name ptype
+    # Prefer partitions with the EFI System Partition type GUID.
+    while IFS= read -r line; do
+        name="$(sed -n 's/.*NAME="\([^"]*\)".*/\1/p' <<<"$line")"
+        ptype="$(sed -n 's/.*PARTTYPE="\([^"]*\)".*/\1/p' <<<"$line")"
+        if [[ -n "$name" && "${ptype,,}" == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]]; then
+            echo "$name"
+            return 0
+        fi
+    done < <(lsblk -Prno NAME,PARTTYPE 2>/dev/null || true)
+    # Fallback: first vfat partition.
+    local dev
+    while IFS= read -r dev; do
+        if [[ -n "$dev" ]]; then
+            echo "$dev"
+            return 0
+        fi
+    done < <(blkid -t TYPE=vfat -o device 2>/dev/null || true)
+    return 1
+}
+
+# Mount a block device read-only at a temporary mount point (or reuse an
+# existing mount point). Sets TEMP_MOUNT and ROOT_MNT.
+mount_device() {
+    local dev="$1" fstype existing
+    [[ -b "$dev" ]] || die "not a block device: $dev"
+    existing="$(findmnt -n -o TARGET -S "$dev" 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$existing" ]]; then
+        ROOT_MNT="$existing"
+        return 0
+    fi
+    fstype="$(blkid -o value -s TYPE "$dev" 2>/dev/null || true)"
+    [[ "$fstype" == "vfat" ]] || die "$dev is not a vfat filesystem (detected: ${fstype:-unknown})"
+    TEMP_MOUNT="$(mktemp -d /tmp/srep-logs.XXXXXX)"
+    mount -t vfat -o ro "$dev" "$TEMP_MOUNT" || die "failed to mount $dev"
+    ROOT_MNT="$TEMP_MOUNT"
+}
+
+ROOT_MNT=""
+
+if [[ "$MODE" == "esp" ]]; then
+    ROOT_MNT="$(find_mounted_esp || true)"
+    if [[ -z "$ROOT_MNT" ]]; then
+        ESP_DEV="$(find_esp_partition || true)"
+        [[ -n "$ESP_DEV" ]] || die "could not locate an EFI System Partition; pass one explicitly, e.g. sudo $0 /dev/nvme0n1p1"
+        mount_device "$ESP_DEV"
+    fi
+elif [[ -d "$TARGET" ]]; then
+    fstype="$(findmnt -n -o FSTYPE -M "$TARGET" 2>/dev/null || true)"
+    [[ "$fstype" == "vfat" ]] || die "$TARGET is not a mounted vfat filesystem"
+    ROOT_MNT="$TARGET"
+elif [[ -b "$TARGET" ]]; then
+    devtype="$(lsblk -dno TYPE "$TARGET" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$devtype" == "disk" ]]; then
+        # Use partition 1 of the USB stick.
+        part=""
+        while read -r name ptype; do
+            if [[ "$ptype" == "part" ]]; then
+                part="$name"
+                break
+            fi
+        done < <(lsblk -lnpo NAME,TYPE "$TARGET" 2>/dev/null || true)
+        [[ -n "$part" ]] || die "no partition found on $TARGET"
+        mount_device "$part"
+    else
+        mount_device "$TARGET"
+    fi
+else
+    die "$TARGET is neither a block device nor a directory"
+fi
+
+[[ -d "$ROOT_MNT" ]] || die "mount point not found: $ROOT_MNT"
+
+# --- Copy logs ---------------------------------------------------------------
+
+STAMP="$(date +%Y%m%d-%H%M%S)"
+collected=()
+while IFS= read -r -d '' src; do
+    name="$(basename "$src")"
+    dest="$LOG_DIR/${STAMP}_${name}"
+    mkdir -p "$LOG_DIR"
+    cp -f "$src" "$dest"
+    collected+=("$dest")
+done < <(find "$ROOT_MNT" -maxdepth 1 -type f -iname '*.log' -print0 | sort -z)
+
+if [[ ${#collected[@]} -eq 0 ]]; then
+    echo "No *.log files found at $ROOT_MNT (looked for SREP.log at the filesystem root)." >&2
+    echo "Nothing collected. Check that the USB is the one you booted SREP from," >&2
+    echo "or pass the correct device/mountpoint (e.g. sudo $0 /dev/sdX1)." >&2
+    exit 1
+fi
+
+echo "Collected ${#collected[@]} log file(s) from $ROOT_MNT into $LOG_DIR:"
+for f in "${collected[@]}"; do
+    echo "  ${f#"$REPO_ROOT"/}"
+done
+echo
+echo "Attach these files to a GitHub issue: https://github.com/Punch-Pain/loq-bios-unlock/issues"
