@@ -1,4 +1,4 @@
-name: nsh-harness
+name: "test: startup.nsh UEFI boot (QEMU/OVMF, heavy)"
 
 # Heavy: boots the UEFI Shell under QEMU/OVMF. Runs ONLY when the autorun
 # or its environment changes (or manually via workflow_dispatch) to keep
