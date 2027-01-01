@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Create a bootable SREP USB stick. WIPES the target disk completely.
-# Usage: sudo ./scripts/make_usb.sh /dev/sdX
+# Usage: sudo ./scripts/make_usb.sh [--config PATH] /dev/sdX
 set -euo pipefail
 
 usage() {
-    echo "Usage: sudo $0 /dev/sdX" >&2
+    echo "Usage: sudo $0 [--config PATH] /dev/sdX" >&2
     exit 1
 }
 
@@ -13,16 +13,46 @@ die() {
     exit 1
 }
 
+CFG_ARG=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --config)
+            [[ $# -ge 2 ]] || die "--config needs a path argument (usage: sudo $0 [--config PATH] /dev/sdX)"
+            CFG_ARG="$2"
+            shift 2
+            ;;
+        --config=*)
+            CFG_ARG="${1#*=}"
+            shift
+            ;;
+        -h|--help)
+            usage
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die "unknown option: $1 (usage: sudo $0 [--config PATH] /dev/sdX)"
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 [[ $# -eq 1 ]] || usage
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PAYLOAD_DIR="$REPO_ROOT/payload"
 SREP_EFI="$PAYLOAD_DIR/EFI/Boot/BOOTX64.efi"
 SHELL_EFI="$PAYLOAD_DIR/EFI/Boot/BOOTX64_SHELL.efi"
-SREP_CFG="$PAYLOAD_DIR/SREP_Config.cfg"
+SREP_CFG="${CFG_ARG:-$REPO_ROOT/configs/lenovo_loq_15irx11_83sc.cfg}"
 STARTUP_NSH="$PAYLOAD_DIR/startup.nsh"
 
-for f in "$SREP_EFI" "$SHELL_EFI" "$SREP_CFG" "$STARTUP_NSH"; do
+[[ -f "$SREP_CFG" ]] || die "config file not found: $SREP_CFG
+Pick one from $REPO_ROOT/configs/, or generate one for your BIOS with: python3 scripts/gen_config.py --bios <file>"
+for f in "$SREP_EFI" "$SHELL_EFI" "$STARTUP_NSH"; do
     [[ -f "$f" ]] || die "payload file missing: $f"
 done
 

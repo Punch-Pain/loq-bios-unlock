@@ -1,7 +1,7 @@
 # Third-Party Notices
 
 This repository contains, in addition to original content (documentation,
-scripts and `SREP_Config.cfg`), two third-party EFI binaries in `payload/`.
+scripts and the config in `configs/`), two third-party EFI binaries in `payload/`.
 
 The GPL-3.0 `LICENSE` applies only to the original content of this project. It
 does not re-license, and does not take precedence over, the licenses of the
@@ -25,8 +25,9 @@ third-party components below. Each component remains under its own terms.
   received, solely so the unlock procedure stays reproducible. If you are the
   author and want it removed, open an issue and it will be removed promptly.
 
-`payload/SREP_Config.cfg` is an original configuration file written for this
-project, not part of upstream SREP.
+`configs/lenovo_loq_15irx11_83sc.cfg` (shipped as `SREP_Config.cfg` on the
+USB/ESP) is an original configuration file written for this project, not part
+of upstream SREP.
 
 ### UEFI Shell
 

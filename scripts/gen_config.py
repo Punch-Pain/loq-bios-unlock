@@ -4,21 +4,33 @@
 Downloads a Lenovo BIOS update (or takes a local one), extracts the
 H2OFormBrowserDxe DXE driver *and* the SetupUtility driver, parses the HII/IFR
 form definitions in SetupUtility to map form-set titles to GUIDs, and locates
-those GUIDs in the H2OFormBrowserDxe form-set visibility table.
+those GUIDs in the H2OFormBrowserDxe form-set visibility table. The BIOS
+version is then identified from the extracted firmware image.
 
-The form-set GUIDs are therefore discovered, not hardcoded: the target titles
+The form-set GUIDs are discovered, not hardcoded: the target titles
 (TARGET_TITLES below) are looked up in the IFR, their raw GUIDs are searched in
 the driver, and the SREP patterns are generated from whatever GUIDs come back.
 That makes the tool work on future H2O-based BIOS versions and other LOQ
 models, not just the two firmware versions verified in this repo.
 
+Output of the generated config:
+  --emit PATH   write the config to PATH, exactly as before.
+  (default)     compare the generated config against every configs/*.cfg.
+                If one is identical, report which config matched ("device
+                already supported") and write nothing. Otherwise write
+                configs/<name>.cfg, where <name> is the pinned device name if
+                the BIOS is known to this repo, else the identified firmware
+                version lowercased (e.g. configs/kfcn29ww.cfg), so the user can
+                test it and open a PR.
+
 The three GUIDs already known to this repo (KNOWN_PATTERNS, the ones baked
-into payload/SREP_Config.cfg) are kept purely as a cross-check: if discovery
-reproduces them, the run reports "discovery matches known patterns"; if
-discovery finds different GUIDs, the config is still generated for the new
+into configs/lenovo_loq_15irx11_83sc.cfg) are kept purely as a cross-check: if
+discovery reproduces them, the run reports "discovery matches known patterns";
+if discovery finds different GUIDs, the config is still generated for the new
 firmware and a note is printed.
 
-Exit codes:
+Every failure prints a plain-language message saying what to do about it.
+Exit codes (for scripting):
   0  all target form sets found and patchable (flags 00000000)
   1  firmware unsupported (a target title is missing from the IFR, or its GUID
      is absent from H2OFormBrowserDxe) — open a GitHub issue with this output
@@ -30,38 +42,48 @@ Usage:
   python3 scripts/gen_config.py                     # pinned SECN26WW
   python3 scripts/gen_config.py --bios secn22ww     # pinned SECN22WW
   python3 scripts/gen_config.py --bios /path/secn26ww.exe
-  python3 scripts/gen_config.py --bios https://... --emit SREP_Config.cfg
+  python3 scripts/gen_config.py --bios /dir/with/signed_SE.ROM
+  python3 scripts/gen_config.py --bios https://... --emit /tmp/out.cfg
   python3 scripts/gen_config.py --doc documentation/loq_83sc.json
 """
 
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ifr  # noqa: E402  (sibling module: scripts/ifr.py)
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CONFIGS_DIR = REPO_ROOT / "configs"
+
 # --- firmware known to this repo -------------------------------------------
+# key -> (download URL, expected SHA-256, device config basename)
 
 PINNED_BIOS = {
     "secn26ww": (
         "https://download.lenovo.com/consumer/mobiles/secn26ww.exe",
         "7d0991746cb4f9a51c4f5035c754c1404f397a916fdffce381393cd81924e3ef",
+        "lenovo_loq_15irx11_83sc",
     ),
     "secn22ww": (
         "https://download.lenovo.com/consumer/mobiles/secn22ww.exe",
         "72ca2098294d5cc75acb0b3f1378c8ffe86bcbbdeb11dc358261d39c4b11e69c",
+        "lenovo_loq_15irx11_83sc",
     ),
 }
 
 # Form-set titles that become visible with the SREP patch, in the order the
-# patterns are emitted into SREP_Config.cfg. Do not reorder: the emitted config
-# must stay byte-identical to payload/SREP_Config.cfg for the verified BIOSes.
+# patterns are emitted into the config. Do not reorder: the emitted config
+# must stay byte-identical to configs/lenovo_loq_15irx11_83sc.cfg for the
+# verified BIOSes.
 TARGET_TITLES = ["Power", "Advanced", "Main"]
 
 # Form sets written by --doc (settings documentation, not a research dump).
@@ -81,6 +103,23 @@ ENTRY_SIZE = 0x14  # 16-byte GUID + 4-byte isShown flag
 FLAGS = {"00000000": "hidden (patchable)", "01000000": "already shown"}
 
 
+BIOS_TAG_RE = re.compile(rb"[A-Z]{4}\d{2}WW")
+
+MISSING_TOOL_HELP = {
+    "7z": (
+        "7z not found. Install it: sudo pacman -S p7zip (Arch) / "
+        "sudo apt install p7zip-full (Debian/Ubuntu). On Windows: extract "
+        "signed_SE.ROM from the BIOS .exe manually with 7-Zip into a folder, "
+        "then rerun with --bios pointing at that folder."
+    ),
+    "uefiextract": (
+        "uefiextract not found. Install it: yay -S uefitool-bin (Arch) or "
+        "download UEFIExtract from https://github.com/LongSoft/UEFITool/releases "
+        "and put it on PATH."
+    ),
+}
+
+
 def die(msg: str, code: int = 2) -> None:
     print(f"error: {msg}", file=sys.stderr)
     sys.exit(code)
@@ -90,7 +129,8 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(cmd, check=True, capture_output=True, text=True, **kw)
     except FileNotFoundError:
-        die(f"'{cmd[0]}' not found — install it (7z: p7zip; uefiextract: uefitool package)")
+        die(MISSING_TOOL_HELP.get(
+            cmd[0], f"'{cmd[0]}' not found — install it and make sure it is on PATH"))
     except subprocess.CalledProcessError as e:
         die(f"command failed: {' '.join(cmd)}\n{e.stderr.strip()[:500]}")
 
@@ -103,28 +143,38 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def download(url: str, dest: Path) -> None:
+    print(f"downloading {url} ...")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
+            shutil.copyfileobj(r, f)
+    except Exception as e:  # URLError, HTTPError, timeout, disk error, ...
+        dest.unlink(missing_ok=True)
+        die(f"download failed: {url}\n  {e}\n"
+            "Check your internet connection, or download the BIOS package "
+            "manually from Lenovo support and rerun with "
+            "--bios /path/to/the-downloaded-file.exe")
+
+
 def obtain_bios(spec: str, workdir: Path) -> tuple[Path, str | None]:
     """Return (path to BIOS .exe, expected sha256 or None)."""
     if spec in PINNED_BIOS:
-        url, want = PINNED_BIOS[spec]
+        url, want, _device = PINNED_BIOS[spec]
         dest = workdir / f"{spec}.exe"
         if not dest.exists():
-            print(f"downloading {url} ...")
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
-                shutil.copyfileobj(r, f)
+            download(url, dest)
         return dest, want
     p = Path(spec)
     if spec.startswith(("http://", "https://")):
         dest = workdir / spec.rsplit("/", 1)[-1]
         if not dest.exists():
-            print(f"downloading {spec} ...")
-            req = urllib.request.Request(spec, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
-                shutil.copyfileobj(r, f)
+            download(spec, dest)
         return dest, None
     if not p.is_file():
-        die(f"no such file: {p}")
+        die(f"no such file: {p}\n"
+            f"Pass a pinned BIOS name ({', '.join(PINNED_BIOS)}), a URL, or a "
+            "path to a BIOS .exe downloaded from Lenovo support.")
     return p, None
 
 
@@ -135,9 +185,35 @@ def extract_rom(exe: Path, workdir: Path) -> Path:
     if not rom.exists():
         run(["7z", "x", "-y", f"-o{out}", str(exe), "signed_SE.ROM"])
     if not rom.exists():
-        die("signed_SE.ROM not found inside the BIOS package "
-            "(unexpected package layout — open an issue)")
+        die("signed_SE.ROM not found inside the BIOS package. This package does "
+            "not have the expected Lenovo layout; extract the package manually "
+            "with 7-Zip, find signed_SE.ROM and rerun with --bios pointing at "
+            "the folder containing it, or open an issue with the package URL.")
     return rom
+
+
+def identify_firmware(rom: Path) -> str | None:
+    """Return the Lenovo BIOS version tag found in the firmware (e.g. SECN26WW)."""
+    hits = BIOS_TAG_RE.findall(rom.read_bytes())
+    if not hits:
+        return None
+    counts = Counter(hits)
+    most_common = max(counts.values())
+    for hit in hits:  # first occurrence among the most common tags
+        if counts[hit] == most_common:
+            return hit.decode("ascii")
+    return None
+
+
+def build_config(found) -> str:
+    """Render the SREP_Config.cfg content for the discovered form-set GUIDs."""
+    lines = ["Op Loaded", "H2OFormBrowserDxe"]
+    for _title, guid_hex, _canon, _off, _flag in found:
+        lines += ["Op Patch", "Pattern",
+                  guid_hex + "00000000",
+                  guid_hex + "01000000"]
+    lines += ["Op End", "", "Op LoadFromFV", "SetupUtilityApp"]
+    return "\n".join(lines) + "\n"
 
 
 def extract_dump(rom: Path, workdir: Path) -> Path:
@@ -229,9 +305,11 @@ def write_doc(path: Path, ifr_data: "ifr.IfrData", bios: str, sha256: str) -> No
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--bios", default="secn26ww",
-                    help="pinned version key (secn26ww, secn22ww), URL, or path to a BIOS .exe")
+                    help="pinned version key (secn26ww, secn22ww), URL, path to "
+                         "a BIOS .exe, or a directory containing signed_SE.ROM")
     ap.add_argument("--emit", metavar="OUT",
-                    help="write a verified SREP_Config.cfg to OUT")
+                    help="write the generated SREP config to OUT (default: match "
+                         "against configs/*.cfg and auto-write configs/<device>.cfg)")
     ap.add_argument("--doc", metavar="OUT",
                     help="write the settings documentation JSON "
                          f"(form sets: {', '.join(DOC_TITLES)}) to OUT")
@@ -240,19 +318,39 @@ def main() -> None:
                          "(default: binaryblobs/ inside the repo, gitignored)")
     args = ap.parse_args()
 
-    workdir = args.workdir or Path(__file__).resolve().parent.parent / "binaryblobs"
+    workdir = args.workdir or REPO_ROOT / "binaryblobs"
     workdir.mkdir(parents=True, exist_ok=True)
     try:
-        exe, want = obtain_bios(args.bios, workdir)
-        got = sha256_file(exe)
-        print(f"BIOS package : {exe.name}")
-        print(f"SHA-256      : {got}")
-        if want and got != want:
-            die(f"hash mismatch! expected {want} — do not use this file")
-        if want:
-            print("hash verified against pinned value")
+        if Path(args.bios).is_dir():
+            rom = Path(args.bios) / "signed_SE.ROM"
+            if not rom.is_file():
+                die(f"{args.bios} does not contain signed_SE.ROM\n"
+                    "Extract the BIOS package with 7-Zip, copy signed_SE.ROM into "
+                    "a folder, and pass that folder to --bios.")
+            got = sha256_file(rom)
+            print(f"firmware     : {rom} (pre-extracted, not hash-pinned)")
+            print(f"SHA-256      : {got}")
+            exe = rom
+        else:
+            exe, want = obtain_bios(args.bios, workdir)
+            got = sha256_file(exe)
+            print(f"BIOS package : {exe.name}")
+            if args.bios in PINNED_BIOS:
+                print(f"device       : {PINNED_BIOS[args.bios][2]}")
+            print(f"SHA-256      : {got}")
+            if want and got != want:
+                die(f"hash mismatch! expected {want}\n"
+                    "This is NOT the BIOS this config was verified against — do "
+                    "not use this file. Delete it from "
+                    f"{workdir} and download the package again from Lenovo support.")
+            if want:
+                print("hash verified against pinned value")
 
-        rom = extract_rom(exe, workdir)
+            rom = extract_rom(exe, workdir)
+
+        version = identify_firmware(rom)
+        print(f"firmware identifies as: {version or '(no Lenovo BIOS version tag found)'}")
+
         dump = extract_dump(rom, workdir)
         pe_path = find_driver(dump)
         pe = pe_path.read_bytes()
@@ -312,18 +410,43 @@ def main() -> None:
 
         print("\nRESULT: all 3 patterns present and patchable — "
               "this firmware is supported.")
+        config_text = build_config(found)
         if args.emit:
-            lines = ["Op Loaded", "H2OFormBrowserDxe"]
-            for _title, guid_hex, _canon, _off, _flag in found:
-                lines += ["Op Patch", "Pattern",
-                          guid_hex + "00000000",
-                          guid_hex + "01000000"]
-            lines += ["Op End", "", "Op LoadFromFV", "SetupUtilityApp"]
-            Path(args.emit).write_text("\n".join(lines) + "\n")
+            out = Path(args.emit)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(config_text)
             print(f"wrote {args.emit}")
+        else:
+            CONFIGS_DIR.mkdir(exist_ok=True)
+            matched = None
+            for cfg in sorted(CONFIGS_DIR.glob("*.cfg")):
+                if cfg.read_text() == config_text:
+                    matched = cfg
+                    break
+            if matched:
+                print(f"\nmatches {matched.relative_to(REPO_ROOT)} — device "
+                      "already supported")
+            else:
+                if args.bios in PINNED_BIOS:
+                    device = PINNED_BIOS[args.bios][2]
+                elif version:
+                    device = version.lower()
+                else:
+                    die("could not identify a BIOS version tag in the firmware, "
+                        "so the new config has no automatic name — rerun with "
+                        "--emit PATH to pick the filename yourself")
+                out = CONFIGS_DIR / f"{device}.cfg"
+                out.write_text(config_text)
+                rel = out.relative_to(REPO_ROOT)
+                print(f"\nwrote {rel} (new device)")
+                print(f"Test it: sudo scripts/make_usb.sh --config {rel} /dev/sdX")
+                print("         (Windows: .\\scripts\\make_usb.ps1 -Config "
+                      f"{rel} -Drive E:)")
+                print("If it works on your device, open a PR adding this config "
+                      "file and a row to the Supported devices table in README.md.")
         if args.doc:
             bios_name = (args.bios.upper() if args.bios in PINNED_BIOS
-                         else exe.stem.upper())
+                         else (version or exe.stem.upper()))
             write_doc(Path(args.doc), ifr_data, bios_name, got)
         sys.exit(0)
     finally:

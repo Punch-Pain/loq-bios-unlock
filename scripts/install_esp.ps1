@@ -6,14 +6,18 @@
 .DESCRIPTION
     Mounts the ESP with mountvol, copies BOOTX64.efi to EFI\SREP\ and
     SREP_Config.cfg to both the ESP root and EFI\SREP\, then dismounts it.
+    SREP_Config.cfg comes from -Config (default: configs\lenovo_loq_15irx11_83sc.cfg).
 .EXAMPLE
     .\scripts\install_esp.ps1
 .EXAMPLE
     .\scripts\install_esp.ps1 -DriveLetter T
+.EXAMPLE
+    .\scripts\install_esp.ps1 -Config configs\kfcn29ww.cfg
 #>
 [CmdletBinding()]
 param(
-    [string]$DriveLetter = 'S'
+    [string]$DriveLetter = 'S',
+    [string]$Config = ''
 )
 
 Set-StrictMode -Version Latest
@@ -34,11 +38,12 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $payload  = Join-Path $repoRoot 'payload'
 
 $srcEfi = Join-Path $payload 'EFI\Boot\BOOTX64.efi'
-$srcCfg = Join-Path $payload 'SREP_Config.cfg'
-foreach ($src in @($srcEfi, $srcCfg)) {
-    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
-        Fail "Payload file missing: $src"
-    }
+$srcCfg = if ($Config) { $Config } else { Join-Path $repoRoot 'configs\lenovo_loq_15irx11_83sc.cfg' }
+if (-not (Test-Path -LiteralPath $srcEfi -PathType Leaf)) {
+    Fail "Payload file missing: $srcEfi"
+}
+if (-not (Test-Path -LiteralPath $srcCfg -PathType Leaf)) {
+    Fail "Config file not found: $srcCfg. Pick one from $(Join-Path $repoRoot 'configs') or generate one with: python3 scripts/gen_config.py --bios <file>"
 }
 
 if (Test-Path -LiteralPath "${letter}:\") {

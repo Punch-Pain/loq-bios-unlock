@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the SREP driver files onto the internal EFI System Partition (persistent).
-# Usage: sudo ./scripts/install_esp.sh [/dev/nvme0n1p1 | /boot/efi]
+# Usage: sudo ./scripts/install_esp.sh [--config PATH] [/dev/nvme0n1p1 | /boot/efi]
 set -euo pipefail
 
 die() {
@@ -8,14 +8,40 @@ die() {
     exit 1
 }
 
+CFG_ARG=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --config)
+            [[ $# -ge 2 ]] || die "--config needs a path argument (usage: sudo $0 [--config PATH] [/dev/nvme0n1p1 | /boot/efi])"
+            CFG_ARG="$2"
+            shift 2
+            ;;
+        --config=*)
+            CFG_ARG="${1#*=}"
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die "unknown option: $1 (usage: sudo $0 [--config PATH] [/dev/nvme0n1p1 | /boot/efi])"
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 [[ $EUID -eq 0 ]] || die "must be run as root: sudo $0"
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC_EFI="$REPO_ROOT/payload/EFI/Boot/BOOTX64.efi"
-SRC_CFG="$REPO_ROOT/payload/SREP_Config.cfg"
+SRC_CFG="${CFG_ARG:-$REPO_ROOT/configs/lenovo_loq_15irx11_83sc.cfg}"
 
 [[ -f "$SRC_EFI" ]] || die "payload file missing: $SRC_EFI"
-[[ -f "$SRC_CFG" ]] || die "payload file missing: $SRC_CFG"
+[[ -f "$SRC_CFG" ]] || die "config file not found: $SRC_CFG
+Pick one from $REPO_ROOT/configs/, or generate one for your BIOS with: python3 scripts/gen_config.py --bios <file>"
 
 TEMP_MOUNT=""
 cleanup() {

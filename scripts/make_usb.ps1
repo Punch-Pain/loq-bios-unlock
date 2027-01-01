@@ -5,14 +5,18 @@
 .DESCRIPTION
     Does NOT format the drive. Verifies the volume is removable and FAT32,
     then copies EFI\Boot\BOOTX64.efi, EFI\Boot\BOOTX64_SHELL.efi,
-    SREP_Config.cfg and startup.nsh to the drive root.
+    SREP_Config.cfg and startup.nsh to the drive root. SREP_Config.cfg comes
+    from -Config (default: configs\lenovo_loq_15irx11_83sc.cfg).
 .EXAMPLE
     .\scripts\make_usb.ps1 -Drive E
+.EXAMPLE
+    .\scripts\make_usb.ps1 -Drive E -Config configs\kfcn29ww.cfg
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [string]$Drive
+    [string]$Drive,
+    [string]$Config = ''
 )
 
 Set-StrictMode -Version Latest
@@ -31,11 +35,16 @@ if ($letter -notmatch '^[A-Z]$') {
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $payload  = Join-Path $repoRoot 'payload'
+$cfgPath  = if ($Config) { $Config } else { Join-Path $repoRoot 'configs\lenovo_loq_15irx11_83sc.cfg' }
+
+if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
+    Fail "Config file not found: $cfgPath. Pick one from $(Join-Path $repoRoot 'configs') or generate one with: python3 scripts/gen_config.py --bios <file>"
+}
 
 $items = @(
     @{ Src = (Join-Path $payload 'EFI\Boot\BOOTX64.efi');       Dst = 'EFI\Boot\BOOTX64.efi' },
     @{ Src = (Join-Path $payload 'EFI\Boot\BOOTX64_SHELL.efi'); Dst = 'EFI\Boot\BOOTX64_SHELL.efi' },
-    @{ Src = (Join-Path $payload 'SREP_Config.cfg');            Dst = 'SREP_Config.cfg' },
+    @{ Src = $cfgPath;                                          Dst = 'SREP_Config.cfg' },
     @{ Src = (Join-Path $payload 'startup.nsh');                Dst = 'startup.nsh' }
 )
 
