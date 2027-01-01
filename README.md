@@ -1,7 +1,6 @@
 # Lenovo LOQ BIOS unlock
 
 Shows the hidden **Advanced** and **Power/Thermal** tabs in the F2 BIOS setup.
-The setup autorun is boot-tested under QEMU/OVMF in CI.
 
 ## Supported devices
 
@@ -11,9 +10,6 @@ The setup autorun is boot-tested under QEMU/OVMF in CI.
 
 One BIOS image covers every 83SC SKU (i5 or i7, any GPU); support is keyed
 by firmware, not by SKU. Other models: see **Add support for another model**.
-
-Verified on the SECN firmware family only. Other Insyde H2O-based LOQs may
-work through generated configs, but are unverified.
 
 > [!CAUTION]
 > This modifies what runs at every boot. A config that does not match your
