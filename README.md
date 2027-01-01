@@ -175,8 +175,6 @@ Attach them when you open an issue.
 - `sudo scripts/test_nsh.sh` — boots `payload/startup.nsh` under
   QEMU + OVMF and asserts both branches (needs `qemu-system-x86_64`,
   `edk2-ovmf`).
-- CI: lint on every push; the QEMU harness only when `startup.nsh`, the
-  Shell binary or the harness itself change.
 - `documentation/loq_83sc.json` lists every setting in the Advanced and
   Power menus (regenerate: `python3 scripts/gen_config.py --doc <file>`).
 
