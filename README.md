@@ -1,14 +1,15 @@
 # Lenovo LOQ BIOS unlock
 
-Shows the hidden **Advanced** and **Power/Thermal** tabs in the F2 BIOS setup on a supported Lenovo LOQ.
+Shows the hidden **Advanced** and **Power/Thermal** tabs in the F2 BIOS setup.
 
-| | |
-|---|---|
-| Machine | Lenovo LOQ Essential 15IRX11 (type 83SC) |
-| BIOS | SECN22WW or SECN26WW |
-| Config | `configs/lenovo_loq_15irx11_83sc.cfg` |
+## Supported devices
 
-One BIOS image covers every 83SC SKU (i5 or i7, any GPU); support is keyed by firmware, not by SKU.
+| Device | BIOS | Config |
+|---|---|---|
+| Lenovo LOQ Essential 15IRX11 (type 83SC) | SECN22WW, SECN26WW | `configs/lenovo_loq_15irx11_83sc.cfg` |
+
+One BIOS image covers every 83SC SKU (i5 or i7, any GPU); support is keyed
+by firmware, not by SKU. Other models: see **Add support for another model**.
 
 > [!WARNING]
 > This changes what runs at every boot. It is verified only on the machine
