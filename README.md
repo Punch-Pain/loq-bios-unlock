@@ -108,11 +108,14 @@ prints the form-set GUID → title table and `--json OUT` dumps a settings tree.
    The stick ends up with `EFI\Boot\BOOTX64.efi` (SREP), `EFI\Boot\BOOTX64_SHELL.efi`
    (UEFI Shell), `startup.nsh`, and `SREP_Config.cfg` at the root.
 2. Plug the stick in, power on, spam F12 and select the USB drive. SREP runs,
-   applies the patch, and returns to the boot menu. Boot Windows.
-3. Reboot and spam F2 during POST. The Advanced and Power/Thermal tabs are
-   visible.
+   applies the patch, and returns to the boot menu.
+3. From the boot menu, enter BIOS setup (press F2) — the Advanced and
+   Power/Thermal tabs are visible.
 
-This is not persistent: reboot without the USB and the tabs are gone.
+The patch lives only in memory for the current boot session: it does not
+survive a reboot (a fresh boot loads the original, unpatched firmware).
+For an unlock that is active on every boot, use the persistent install
+below.
 
 ## Persistent install
 
@@ -158,7 +161,10 @@ This is not persistent: reboot without the USB and the tabs are gone.
   a different firmware build produced 0 matches. Open an issue and attach the
   full `gen_config.py` output.
 - No Advanced tab after the USB boot: confirm the USB actually booted as a UEFI
-  device and that `SREP_Config.cfg` sits at the USB root.
+  device, that `SREP_Config.cfg` sits at the USB root, and that you entered F2
+  setup in the same boot session — the patch is memory-only and does not
+  survive a reboot. For an unlock that survives reboots, use the persistent
+  install.
 - After persistent install: boot the UEFI Shell and check `bcfg driver dump`
   for the `SREP-Patch` entry.
 

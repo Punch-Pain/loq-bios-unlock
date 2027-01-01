@@ -178,6 +178,8 @@ USB stick $DEV is ready.
 Next steps (one-shot unlock):
   1. Reboot and press F12 (boot menu), select the USB UEFI entry.
      SREP runs and patches the BIOS setup in memory, then returns to the boot menu.
-  2. Boot Windows/Linux, then reboot and press F2 - the Advanced tab should be visible.
-To make the unlock persistent (runs on every boot), see "Persistent install" in README.md.
+  2. At the boot menu, press F2 to enter setup - the Advanced tab should be visible.
+     NOTE: the patch is memory-only and lasts only for this boot session;
+     a fresh reboot loads unpatched firmware.
+To make the unlock persistent (active on every boot), see "Persistent install" in README.md.
 EOF
