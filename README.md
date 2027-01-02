@@ -152,7 +152,7 @@ The generator needs 7-Zip and `UEFIExtract` on `PATH`.
   checks both outcomes; needs `qemu-system-x86_64` and `edk2-ovmf`. On
   non-Arch distros pass `--ovmf-code /path/to/OVMF_CODE_4M.fd` — OVMF
   lives elsewhere there.
-- Every Advanced and Power setting is listed in `documentation/loq_83sc.json`.
+- Every Advanced and Power setting is listed in `documentation/device.json`.
 
 ## Credits
 
